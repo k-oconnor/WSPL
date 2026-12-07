@@ -1,11 +1,11 @@
-"""Bounded, data-only WSPL 0.2 structural parser. No proposal execution."""
+"""Bounded, data-only WSPL 0.2 and 0.3 editor parser."""
 from dataclasses import dataclass
 import ast
 import functools
 import re
 
 
-TOKEN = re.compile(r'(?P<space>\s+)|(?P<comment>//[^\n]*|\#[^\n]*)|(?P<string>"(?:[^"\\\n]|\\.)*")|(?P<number>0x[0-9a-fA-F]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_][A-Za-z_0-9]*)|(?P<symbol>->|\+=|-=|\*=|==|!=|<=|>=|[{}\[\](),;:.=+*/@<>-])')
+TOKEN = re.compile(r'(?P<space>\s+)|(?P<comment>//[^\n]*|\#[^\n]*)|(?P<string>"(?:[^"\\\n]|\\.)*")|(?P<number>0x[0-9a-fA-F]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_][A-Za-z_0-9]*)|(?P<symbol>->|\+=|-=|\*=|/=|@=|==|!=|<=|>=|[{}\[\](),;:.=+*/%@<>-])')
 
 
 @dataclass(frozen=True)
@@ -133,13 +133,44 @@ class Reader:
             elif self.tok.text=='untie':
                 self.take();parameter=self.until({'as'});self.take('as');name=self.name();self.take(';')
                 rows.append(dict(kind='untie',parameter=parameter,name=name,span=span))
+            elif self.tok.text == 'let' and self.tokens[self.i+1].text.isidentifier():
+                self.take(); name = self.name(); self.take('=')
+                value = self.until({';'}); self.take(';')
+                rows.append(dict(kind='let', name=name, value=value, span=span))
+            elif self.tok.text == 'if':
+                self.take(); condition = self.until({'{'})
+                body = self.statements(depth+1)
+                otherwise = []
+                if self.tok.text == 'else':
+                    self.take(); otherwise = self.statements(depth+1)
+                rows.append(dict(kind='if', condition=condition, body=body, otherwise=otherwise, span=span))
             elif self.tok.text == 'for':
-                self.take(); name = self.name(); self.take('in'); self.take('range'); self.take('(')
-                args = self.until({')'}); self.take(')')
-                rows.append(dict(kind='for', name=name, arguments=args, body=self.statements(depth+1), span=span))
+                self.take(); name = self.name()
+                if self.tok.text == ',':
+                    if self.version != '0.3':
+                        self.fail('grid_neighbors requires wspl 0.3')
+                    names = [name]
+                    for _ in range(3):
+                        self.take(','); names.append(self.name())
+                    if len(set(names)) != 4:
+                        self.fail('grid_neighbors requires four distinct coordinate names')
+                    self.take('in'); self.take('grid_neighbors'); self.take('(')
+                    height = self.until({','}); self.take(',')
+                    width = self.until({','}); self.take(',')
+                    offsets = self.until({',', ')'}); self.take(')')
+                    rows.append(dict(kind='grid_neighbors', names=names, height=height, width=width,
+                                     offsets=offsets, body=self.statements(depth+1), span=span))
+                else:
+                    self.take('in'); self.take('range'); self.take('(')
+                    args = self.until({')'}); self.take(')')
+                    rows.append(dict(kind='for', name=name, arguments=args, body=self.statements(depth+1), span=span))
             elif self.tok.text == 'place':
                 self.take(); name = self.name(); self.take('(')
-                arguments = self.until({')'}); self.take(')'); self.take('at'); self.take('{')
+                arguments = self.until({')'}); self.take(')'); self.take('at')
+                automatic = self.tok.text == 'auto'
+                if automatic:
+                    self.take()
+                self.take('{')
                 placements = {}
                 while self.tok.text != '}':
                     key = self.name(); self.take('=')
@@ -147,7 +178,7 @@ class Reader:
                         self.fail('duplicate placement')
                     placements[key] = self.until({';'}); self.take(';')
                 self.take('}'); self.take('writes'); self.take('='); self.take('replace_producers'); self.take(';')
-                rows.append(dict(kind='place', name=name, arguments=arguments, placements=placements, span=span))
+                rows.append(dict(kind='place', name=name, arguments=arguments, placements=placements, automatic=automatic, span=span))
             else:
                 text = self.until({';'}); self.take(';')
                 rows.append(dict(kind='write', text=text, span=span))
@@ -209,7 +240,11 @@ class Reader:
         return dict(target=name, views=views, hypotheses=hypotheses, claims=claims)
 
     def program(self):
-        self.take('wspl'); self.take('0.2'); self.take(';')
+        self.take('wspl')
+        if self.tok.text not in ('0.2', '0.3'):
+            self.fail('expected WSPL editor version 0.2 or 0.3')
+        self.version = self.take()
+        self.take(';')
         out = dict(target=None, constants=[], circuits={}, regions={}, edit=None, descriptions=[])
         names = set()
         while self.tok.text in ('target', 'const', 'circuit', 'region'):

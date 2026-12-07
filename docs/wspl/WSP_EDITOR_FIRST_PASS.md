@@ -4,6 +4,10 @@ Historical milestone: the [graph surgery extension](WSP_GRAPH_SURGERY.md) now
 supersedes the fixed-topology limit below. This page and its validation receipt
 retain the original first-pass scope and test counts.
 
+December 6 shorthand update: current exact-profile source additionally supports
+`/=` and `@=`. See [current syntax and proposed extensions](IMPLEMENTED_SYNTAX.md#construction-expressions-and-writes).
+The historical milestone and experiment runtimes below are unchanged.
+
 Implemented November 3, 2026. The first WSPL 0.2 editor supports direct FP32 tensor
 programming, explicitly placed affine/ReLU circuits, and descriptions/checks of
 the resulting frozen artifact. It is a separate frontend; historical Core PWA

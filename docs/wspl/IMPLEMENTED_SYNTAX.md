@@ -62,7 +62,7 @@ the parser API permits an explicitly chosen node budget. Interval checks are
 conservative, so a mathematically valid function can need a different expression
 or stronger proof support.
 
-## 2. Tensor and graph editor, version 0.2
+## 2. Tensor and graph editor, versions 0.2 and 0.3
 
 Authority: [wsp_syntax.py](../../src/skillforge/wsp_syntax.py),
 [wsp_editor.py](../../src/skillforge/wsp_editor.py),
@@ -70,6 +70,8 @@ Authority: [wsp_syntax.py](../../src/skillforge/wsp_syntax.py),
 [wsp_circuit.py](../../src/skillforge/wsp_circuit.py).
 
 ### File structure and declarations
+
+Use `wspl 0.3;` to enable grid-neighbor loops. Both headers accept the 0.2 statement forms.
 
 ```text
 wspl 0.2;
@@ -121,6 +123,7 @@ be the declared target and the candidate name must be fresh.
 | `+a`, `-a`, `a+b`, `a-b`, `a*b`, `a/b` | Exact rational arithmetic with compatible broadcasting |
 | `a @ b` | Compatible rank-two matrices |
 | `W1`, `parent.W1`, `W1[i,j]`, `W1[:,0:4]` | Candidate or immutable-parent reads; basic indexing/slices |
+| `floordiv(a,b)`, `mod(a,b)`, `a % b` | Scalar integers, nonzero divisor. The quotient rounds down and a nonzero remainder takes the sign of the divisor. |
 | `copy(a)` | Snapshot copy |
 | `transpose(a)` | Rank-two transpose |
 | `reshape(a, shape)` | Same element count |
@@ -129,17 +132,34 @@ be the declared target and the candidate name must be fresh.
 | `tensor("binding", sha256="DIGEST")` | Host-supplied, identity-checked tensor binding |
 
 These are the complete construction calls. There are no imports, arbitrary
-attributes/methods, comprehensions, conditionals, random-number calls, `while`,
+attributes/methods, comprehensions, conditional expressions, random-number calls, `while`,
 exponentiation or general function definitions. `relu` is a circuit operation,
 not a construction-array function.
 
-Writes use `=`, `+=`, `-=`, `*=` on declared tensor selections. Under the exact
+Writes use `=`, `+=`, `-=`, `*=`, `/=`, `@=` on declared tensor selections. Under the exact
 profile, `W1 = value;` is full-tensor slice sugar. Explicit indexing must name
 every axis: use `W1[0,:]`, not `W1[0]`, for a matrix row. Integer indices and
 `start:stop:step` slices are supported, with negative indices and nonzero strides;
 out-of-range integers fail and slice clipping is recorded. No advanced indexing
 or ellipses. Right-hand sides are read before the statement writes. Subsequent
 statements see updated candidate storage, while `parent` remains unchanged.
+
+Each of `+ - * / @` has an augmented
+assignment form. `/=` divides by the exact right-hand side and rounds only the
+result; it does not first round a reciprocal. `@=` performs an exact rank-two
+matrix product on statement-start values, then rounds the final entries. Its
+result must have exactly the selected shape; it cannot resize or broadcast a
+matrix product into a different shape. Both forms support whole-tensor sugar:
+
+```wspl
+W1 /= 1.3;
+W1 @= eye(4); // For a W1 with four columns.
+```
+
+Division by zero, incompatible shapes, overflow and exceeded resource budgets
+reject the transaction without changing its parent. Receipts retain the submitted
+augmented operator, selected entries and rounding diagnostics. These additions
+ship in current source; archived experiment checkouts keep their original parser.
 
 `for i in range(stop)`, `range(start,stop)` and `range(start,stop,step)` expand
 construction statements within braces. Bounds must evaluate to integers and fit
@@ -148,9 +168,43 @@ finish before neural inference begins.
 
 The default `numeric=exact_to_storage` rounds exact arithmetic to FP32 at each
 write. `numeric=native_numpy_v1` is a narrower compatibility profile: literal
-slice assignments and the three augmented assignments, plain decimal literals,
+slice assignments and `+=`, `-=`, `*=`, plain decimal literals,
 historical NumPy arithmetic and value limits. It rejects construction loops and
 circuit placement. Selecting this profile does not enable NumPy source code.
+`/=` and `@=` explicitly require the exact profile.
+
+### Construction blocks
+
+`let name=expression;` takes an immutable snapshot at that statement. Its scope
+ends at the closing brace and starts fresh in each loop iteration. Binding names
+must be fresh. Live local values share the element limit, and snapshots and reads
+charge the operation budget. A slice read charges only the selected elements.
+
+`if CONDITION { ... } else { ... }` executes the selected block at construction
+time. The else block is optional. Conditions use scalar comparisons
+`< <= == != >= >` and short-circuit `and`, `or`, `not`. Use one comparison per
+operand of a Boolean expression. An unselected block consumes no execution budget.
+For integer indices, `floordiv(-7,3)` is -3 and `-7 % 3` is 2. The spelling
+`//` continues to introduce a line comment.
+
+### Grid neighbors in WSPL 0.3
+
+This complete program wires each diagonal neighbor into the center output on a two-row, three-column grid.
+
+```wspl
+wspl 0.3;
+target base=dense(widths=[6,6], activations=[linear]);
+const diagonal=[[-1,-1],[-1,1],[1,-1],[1,1]];
+edit base as candidate mode=fixed {
+  for r,c,rr,cc in grid_neighbors(2,3,diagonal) {
+    W1[3*rr+cc,3*r+c]=-1;
+  }
+}
+```
+
+`grid_neighbors(height,width,offsets)` visits centers `(r,c)` in row-major order. For each center it adds each offset in table order and binds `(rr,cc)` to the resulting neighbor. It skips coordinates outside the grid. Repeated offsets visit the same neighbor again, and `[0,0]` visits the center itself. Each visit executes the body in order, so repeated writes follow ordinary assignment or accumulation semantics.
+
+The three arguments are construction expressions evaluated once on entry. Dimensions must be positive integers and offsets must form a nonempty K-by-2 table of integer pairs. The four coordinate names must be distinct and follow the existing loop binding and scope rules. The iterator requires `exact_to_storage`. It charges `height * width * K` against the shared loop budget before visiting any center, including probes that fall outside the grid. The example charges 24 probes and performs eight weight writes. Inference uses the resulting tensor.
 
 ### Circuits and graph operations
 
@@ -165,7 +219,26 @@ used as established bounds during lowering.
 `place C(input=signal, ...) at { local=h1[0]; output=y[0]; }
 writes=replace_producers;` explicitly locates every assigned signal. Destinations
 must have matching activations and available edges from the preceding layer.
-There are no implicit relay neurons or automatic capacity increases.
+Explicit placement requires the author to supply any relay neurons.
+
+`place C(input=x[0]) at auto { output=y[0]; } writes=replace_producers;`
+pins every output and optionally any circuit locals. In declaration order the
+allocator takes the lowest available indices in the earliest compatible hidden
+layer after the inputs to each assignment. A borrowed slot must have zero
+incoming weights, bias and outgoing weights and must be clear of reservations,
+input bindings and pins. Pinned producers may already be active. Their incoming
+weights and biases are replaced and their outgoing connections are retained.
+
+The allocator routes signals one layer at a time and shares relays for the same
+source within a placement. A nonnegative ReLU output takes one relay. A signed
+value needs positive and negative parts to cross a ReLU layer. Linear layers
+can relay either sign directly. The compiler records the pins and each allocated
+unit, including relays. A failed greedy placement leaves the parent intact. A
+different manual layout can sometimes fit. Width and depth are fixed.
+
+Shaped circuit ports and reusable vector placement maps remain design proposals.
+Direct lowering of `clip`, `min` and `max` is also proposed. Authors can currently
+expand these into scalar affine and ReLU assignments and request automatic placement.
 
 The graph operation forms are `replace`, `transplant`, `add_residual`, `redirect`
 and `untie` as listed in the README. Their field schemas, region declarations,

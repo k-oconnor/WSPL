@@ -4,6 +4,7 @@ from dataclasses import dataclass, asdict
 from fractions import Fraction
 import functools
 import math
+import operator
 import re
 
 import numpy as np
@@ -26,6 +27,9 @@ class Limits:
 
 
 BUILTINS = {'copy', 'transpose', 'reshape', 'zeros', 'full', 'eye', 'f32bits', 'tensor'}
+INDEX_FUNCTIONS = {'mod': operator.mod, 'floordiv': operator.floordiv}
+COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+               ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 
 
 def scalar(value):
@@ -107,6 +111,7 @@ class Arithmetic:
         self.arrays, self.parent, self.constants, self.bindings = arrays, parent, constants, bindings
         self.limits = limits
         self.operations = 0
+        self.local_names = set()
 
     def charge(self, work=1):
         self.operations += work
@@ -128,6 +133,26 @@ class Arithmetic:
 
     def run(self, text):
         return self.eval(expression(text).body, text)
+
+    def predicate(self, node, text):
+        self.charge()
+        if isinstance(node, ast.BoolOp):
+            values = (self.predicate(child, text) for child in node.values)
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not self.predicate(node.operand, text)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in COMPARISONS:
+            left = _exact(scalar(self.eval(node.left, text)))
+            right = _exact(scalar(self.eval(node.comparators[0], text)))
+            return COMPARISONS[type(node.ops[0])](left, right)
+        raise ValueError('if requires scalar comparisons, optionally joined by and/or/not')
+
+    def integer_operation(self, operation, left, right, text):
+        a = integer(self.eval(left, text))
+        b = integer(self.eval(right, text))
+        if b == 0:
+            raise ValueError('integer division by zero')
+        return self.bounded(np.array(Fraction(operation(a, b)), dtype=object))
 
     def literal(self, node, text):
         value = _literal(text, type(node.value), node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
@@ -166,6 +191,8 @@ class Arithmetic:
             return self.literal(node, text)
         if isinstance(node, ast.Name):
             if node.id in self.constants:
+                if node.id in self.local_names:
+                    self.charge(self.constants[node.id].size)
                 return self.constants[node.id].copy()
             return self.read_tensor(node.id)
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'parent':
@@ -181,6 +208,12 @@ class Arithmetic:
             except (ValueError, TypeError) as exc:
                 raise ValueError('rectangular numeric array required') from exc
         if isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Name) and node.value.id in self.local_names:
+                value = self.constants[node.value.id]
+                selected, _ = self.selection(node.slice, value.shape, text)
+                portion = np.asarray(value[selected], dtype=object)
+                self.charge(portion.size)
+                return portion.copy()
             # Preserve statement snapshots while boxing only the requested slice.
             name=None;parent=False
             if isinstance(node.value,ast.Name) and node.value.id in self.arrays and node.value.id not in self.constants:
@@ -203,6 +236,12 @@ class Arithmetic:
                 return self.bounded(np.array(x if isinstance(node.op, ast.UAdd) else -x, dtype=object))
             a = numeric(a)
             return self.bounded(a if isinstance(node.op, ast.UAdd) else -a)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            return self.integer_operation(operator.mod, node.left, node.right, text)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in INDEX_FUNCTIONS:
+            if len(node.args) != 2 or node.keywords:
+                raise ValueError('integer indexing functions require two scalar integers')
+            return self.integer_operation(INDEX_FUNCTIONS[node.func.id], *node.args, text)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.MatMult)):
             a, b = self.eval(node.left, text), self.eval(node.right, text)
             if a.ndim == 0 and b.ndim == 0 and not isinstance(node.op, ast.MatMult):

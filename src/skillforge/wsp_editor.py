@@ -102,6 +102,7 @@ class Builder:
         self.writes = []; self.rounding = []; self.rounded_count = 0
         self.placements = []; self.reserved = set(); self.touched = {}
         self.statements = 0; self.loop_iterations = 0
+        self.local_elements = 0
 
     def current(self):
         return self.base.with_bits(self.arrays,max_elements=self.limits.max_elements)
@@ -256,10 +257,10 @@ class Builder:
         node = tree.body[0]
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target, op = node.targets[0], '='
-        elif isinstance(node, ast.AugAssign) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
-            target, op = node.target, {ast.Add:'+=', ast.Sub:'-=', ast.Mult:'*='}[type(node.op)]
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.MatMult)):
+            target, op = node.target, {ast.Add:'+=', ast.Sub:'-=', ast.Mult:'*=', ast.Div:'/=', ast.MatMult:'@='}[type(node.op)]
         else:
-            raise ValueError('only tensor assignment and +=/-=/*= supported')
+            raise ValueError('only tensor assignment and +=, -=, *=, /=, @= supported')
         # Whole-tensor assignment is full-slice sugar, not variable rebinding.
         # Preserve the historical literal-only native compatibility profile.
         if profile == 'exact_to_storage' and isinstance(target, ast.Name) and target.id in self.arrays:
@@ -271,9 +272,25 @@ class Builder:
         name = target.value.id
         selected, clipped = self.arithmetic.selection(target.slice, self.arrays[name].shape, text)
         if profile == 'exact_to_storage':
-            value = self.arithmetic.eval(node.value, text)
-            self.write(name, selected, value, op, row['span'])
+            if op in ('/=', '@='):
+                # Evaluate both operands against statement-start storage, using
+                # the existing exact expression evaluator and its work budgets.
+                # Only the final write rounds; no rounded reciprocal or native
+                # NumPy in-place arithmetic is introduced.
+                try:
+                    value = self.arithmetic.eval(ast.BinOp(left=target, op=node.op, right=node.value), text)
+                except ZeroDivisionError as exc:
+                    raise ValueError('division by zero in augmented assignment') from exc
+                if op == '@=' and value.shape != self.arrays[name][selected].shape:
+                    raise ValueError('matrix update result must match selected shape')
+                self.write(name, selected, value, '=', row['span'])
+                self.writes[-1]['operator'] = op
+            else:
+                value = self.arithmetic.eval(node.value, text)
+                self.write(name, selected, value, op, row['span'])
         else:
+            if op in ('/=', '@='):
+                raise ValueError(f'{op} requires numeric=exact_to_storage; native_numpy_v1 retains =, +=, -=, *=')
             from .native_weight_edits import value as native_value, index as native_index
             for tok in tokenize.generate_tokens(io.StringIO(text).readline):
                 if tok.type == tokenize.NUMBER and not re.fullmatch(r'(?:\d+(?:\.\d*)?|\.\d+)', tok.string):
@@ -301,6 +318,56 @@ class Builder:
             p['later_edits_may_invalidate'] = True  # Conservative until dependency analysis.
 
     def run(self, rows, circuits, profile):
+        locals_in_block = []
+        try:
+            self.run_block(rows, circuits, profile, locals_in_block)
+        finally:
+            for name in locals_in_block:
+                self.local_elements -= self.arithmetic.constants.pop(name).size
+                self.arithmetic.local_names.remove(name)
+
+    def check_binding(self, name):
+        if (name in self.arithmetic.constants or name in self.arrays or name in BUILTINS
+                or name in {'parent', 'x', 'y'} or re.fullmatch(r'h\d+', name)):
+            raise ValueError(f'{name} shadows a binding')
+
+    def charge_loop(self, count):
+        self.loop_iterations += count
+        if self.loop_iterations > self.limits.max_loop_iterations:
+            raise ValueError('construction loop budget exceeded before expansion')
+
+    def grid_neighbors(self, row, circuits, profile):
+        if profile != 'exact_to_storage':
+            raise ValueError('grid_neighbors requires exact_to_storage')
+        names = row['names']
+        for name in names:
+            self.check_binding(name)
+        height = integer(self.arithmetic.run(row['height']))
+        width = integer(self.arithmetic.run(row['width']))
+        if height <= 0 or width <= 0:
+            raise ValueError('grid_neighbors requires positive grid dimensions')
+        offsets = self.arithmetic.run(row['offsets'])
+        if offsets.ndim != 2 or offsets.shape[1] != 2 or not len(offsets):
+            raise ValueError('grid_neighbors requires a nonempty K by 2 table of integer offsets')
+
+        # Reserve all probes, including off-grid ones, before visiting any center.
+        self.charge_loop(height * width * len(offsets))
+        self.arithmetic.charge(offsets.size)
+        deltas = [(integer(dr), integer(dc)) for dr, dc in offsets]
+        try:
+            for r in range(height):
+                for c in range(width):
+                    for dr, dc in deltas:
+                        rr, cc = r + dr, c + dc
+                        if 0 <= rr < height and 0 <= cc < width:
+                            for name, coord in zip(names, (r, c, rr, cc)):
+                                self.arithmetic.constants[name] = np.array(Fraction(coord), dtype=object)
+                            self.run(row['body'], circuits, profile)
+        finally:
+            for name in names:
+                self.arithmetic.constants.pop(name, None)
+
+    def run_block(self, rows, circuits, profile, locals_in_block):
         for row in rows:
             self.statements += 1
             if self.statements > self.limits.max_statements:
@@ -308,27 +375,44 @@ class Builder:
             try:
                 if row['kind'] == 'write':
                     self.raw(row, profile)
+                elif row['kind'] == 'let':
+                    if profile != 'exact_to_storage':
+                        raise ValueError('let requires exact_to_storage')
+                    name = row['name']
+                    self.check_binding(name)
+                    value = self.arithmetic.run(row['value'])
+                    if self.local_elements + value.size > self.limits.max_elements:
+                        raise ValueError('live local binding element budget exhausted')
+                    self.arithmetic.charge(value.size)
+                    self.arithmetic.constants[name] = value
+                    self.arithmetic.local_names.add(name)
+                    self.local_elements += value.size
+                    locals_in_block.append(name)
+                elif row['kind'] == 'if':
+                    if profile != 'exact_to_storage':
+                        raise ValueError('if requires exact_to_storage')
+                    test = row['condition']
+                    selected = self.arithmetic.predicate(expression(test).body, test)
+                    self.run(row['body'] if selected else row['otherwise'], circuits, profile)
                 elif row['kind'] == 'for':
                     if profile != 'exact_to_storage':
                         raise ValueError('native profile supports literal statements only')
                     name = row['name']
-                    if name in self.arithmetic.constants or name in self.arrays or name in BUILTINS or name in {'parent','x','y'} or re.fullmatch(r'h\d+', name):
-                        raise ValueError('loop variable shadows a binding')
+                    self.check_binding(name)
                     call = expression('range('+row['arguments']+')').body
                     if call.keywords or not 1 <= len(call.args) <= 3:
                         raise ValueError('range needs one to three constant arguments')
                     args = [integer(self.arithmetic.eval(n, 'range('+row['arguments']+')')) for n in call.args]
                     iterations = range(*args)
-                    count = len(iterations)
-                    self.loop_iterations += count
-                    if self.loop_iterations > self.limits.max_loop_iterations:
-                        raise ValueError('construction loop budget exceeded before expansion')
+                    self.charge_loop(len(iterations))
                     try:
                         for value in iterations:
                             self.arithmetic.constants[name] = np.array(Fraction(value), dtype=object)
                             self.run(row['body'], circuits, profile)
                     finally:
                         self.arithmetic.constants.pop(name, None)
+                elif row['kind'] == 'grid_neighbors':
+                    self.grid_neighbors(row, circuits, profile)
                 elif row['kind'] in ('replace','transplant','add_residual','redirect','untie'):
                     if self.graph_context is None:raise ValueError('structural edits require graph mode and a host budget')
                     self.graph_context.execute(self,row)

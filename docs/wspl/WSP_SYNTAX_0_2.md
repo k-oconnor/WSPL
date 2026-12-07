@@ -43,12 +43,15 @@ type          = "Real" | "Real", "[", constant_expr, ",", constant_expr, "]"
               | "Truth" ;
 edit          = "edit", name, "as", name, "mode=fixed",
                 [ "numeric=", numeric_profile ], "{", { edit_statement }, "}" ;
-edit_statement = tensor_write | placement | construction_loop ;
-tensor_write  = tensor_selection, ( "=" | "+=" | "-=" | "*=" ),
+edit_statement = tensor_write | placement | construction_loop | local_binding | branch ;
+local_binding = "let", name, "=", construction_expr, ";" ;
+branch = "if", condition, block, [ "else", block ] ;
+block = "{", { edit_statement }, "}" ;
+tensor_write  = tensor_selection, ( "=" | "+=" | "-=" | "*=" | "/=" | "@=" ),
                 construction_expr, ";" ;
 construction_loop = "for", name, "in", "range", "(", constant_arguments, ")",
                     "{", { edit_statement }, "}" ;
-placement     = "place", name, "(", named_signal_arguments, ")", "at", "{",
+placement     = "place", name, "(", named_signal_arguments, ")", "at", [ "auto" ], "{",
                 { name, "=", producer_selection, ";" }, "}",
                 "writes=replace_producers", ";" ;
 signal_assignment = name, [ ":", type ], "=", signal_expr, ";" ;
@@ -84,6 +87,17 @@ shapes fail. `copy`, `transpose`, `reshape`, `zeros`, `full`, `eye` are explicit
 builtins; external `tensor("name", sha256="...")` resolves a pinned binding.
 No activations, runtime inputs or stochastic functions are visible here.
 
+In exact construction blocks, `let` snapshots an immutable local, and `if`/
+`else` select a block using scalar comparisons with `and`, `or`, `not`. For scalar
+integers, `floordiv(a,b)` rounds toward negative infinity and `mod(a,b)` or
+`a%b` gives the corresponding remainder. `//` starts a line comment.
+
+Each of `+ - * / @` has its
+augmented form: `+= -= *= /= @=`. Whole-tensor writes are full-slice sugar.
+Operands use statement-start storage and each write rounds once to FP32.
+`@=` requires the matrix product to match the selected shape exactly.
+The legacy `native_numpy_v1` profile retains only `= += -= *=`.
+
 **Signal expressions** operate on inference values inside a circuit or at its
 input bindings. The initial profile supports affine combinations, ReLU, clip,
 min/max and named earlier signals. This intentionally reuses the useful Core PWA
@@ -115,6 +129,12 @@ inspection/claim tap, not an independent writable producer. Placement at a hidde
 unit must match its existing activation; binding a source output to a tap cannot
 override the target's activation. Vector placement requires an explicit shape
 mapping and is a later extension; the first circuit-placement profile is scalar.
+
+In `at auto {output=y[0];}` mode the author pins every output and may pin
+locals. The compiler schedules other nodes on disconnected hidden neurons and
+inserts signed or nonnegative relays as required. The receipt records every slot.
+See the [implemented rules](IMPLEMENTED_SYNTAX.md#circuits-and-graph-operations)
+for scheduling, capacity checks and placement failure behavior.
 
 Producer replacement clears the full selected fan-in and bias, then writes the
 new coefficients. Other outgoing consumers persist and are reported. Two placements
