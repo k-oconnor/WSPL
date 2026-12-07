@@ -1,5 +1,108 @@
 # WSPL: Weight Space Programming Language
 
+## WSPL 0.3 authoring manual
+
+Use the **tensor editor** when the task gives you a network to modify or asks you to construct its weights. A file beginning with `wspl 0.3;` describes how to build one candidate. The editor runs the loops and conditionals while building it. Later, each inference runs the candidate network with the weights you wrote. If the task instead asks for a new typed scalar function with input bounds and contracts, start with `module Name { ... }` and use the [Core PWA walkthrough](#try-the-exact-scalar-reference).
+
+### Write and run a first edit
+
+Suppose six inputs represent a two-row, three-column board. We want six outputs, each equal to the **sum of its diagonal neighbors**. Save this complete program as `diagonal.wspl`.
+
+```wspl
+wspl 0.3;
+target base=dense(widths=[6,6], activations=[linear], layout=in_out);
+const diagonal=[[-1,-1],[-1,1],[1,-1],[1,1]];
+
+edit base as candidate mode=fixed {
+  for r,c,rr,cc in grid_neighbors(2,3,diagonal) {
+    let center=3*r+c;
+    let neighbor=3*rr+cc;
+    W1[neighbor,center]=1;
+  }
+}
+```
+
+End `target`, `const`, `let` and tensor writes with `;`. Use braces for the bodies of `edit`, `for` and `if`. A top-level `const` names a value you can reuse across the program. Inside an edit, `let` binds a value within the current block.
+
+1. **Choose the shape.** `widths=[6,6]` gives six inputs and six outputs with one affine layer. The dense constructor initializes weights and biases to zero. Layer names start at 1 (`W1`, `b1`), and indices within each tensor start at 0.
+2. **Choose the direction.** In the declared `in_out` layout, `W1[i,j]` carries input `i` to output `j`. Thus `W1[neighbor,center]=1;` adds that neighbor's input to the center's output. For a supplied `out_in` target, the weight axes are reversed.
+3. **Describe the geometry.** Each row of `diagonal` is a `[row_offset,column_offset]` pair. `grid_neighbors(height,width,offsets)` binds the center to `r,c` and its in-bounds neighbor to `rr,cc`. It visits centers in row-major order and offsets in declaration order. Repeated offsets execute the body again. On this board the loop charges 24 probes and writes eight weights.
+4. **Keep the architecture fixed.** `base` names the declared target. `candidate` names the result. `mode=fixed` edits existing storage. Here every unwritten weight and every bias stays zero. The default numeric profile evaluates construction arithmetic exactly and rounds to FP32 on each write.
+
+In a Python 3.11 or 3.12 environment, install the editor from the repository root with `python -m pip install -e ".[editor]"`. In the directory containing `diagonal.wspl`, save `[[1,0,0,0,0,0]]` as `inputs.json`. Run the commands with fresh output filenames.
+
+```sh
+python -m skillforge.wsp_editor plan diagonal.wspl --output diagonal.plan.json
+python -m skillforge.wsp_editor apply diagonal.plan.json --output diagonal.weights.json
+python -m skillforge.wsp_editor inspect diagonal.weights.json --tensor W1 --limit 36
+python -m skillforge.wsp_editor probe diagonal.weights.json inputs.json --semantics numpy_f32 --output diagonal.probe.json
+```
+
+`plan` prints the candidate identity and the diff. `apply` replays the plan and saves the weights. In `diagonal.probe.json`, read `taps[0].y`. Its six entries should have the values **[0, 0, 0, 0, 1, 0]**. The top-left input has just one diagonal neighbor, the bottom-middle cell at index 4. This probe checks your row/column convention against an observable result.
+
+### Revise an existing candidate
+
+For a follow-up edit, bind the saved parent with `artifact` and its **candidate ID** from the preceding plan. The digest below belongs to the first example. Save this program as `revise.wspl` to halve the incoming weights for output 4 and add a bias to the left and right columns.
+
+```wspl
+wspl 0.3;
+target base=artifact("diagonal",sha256="3787a519d902cd3c99b919b88a0210f65f0a4a36be8d3cf37a08616d8cfb2ebc");
+const columns=3;
+
+edit base as revised mode=fixed {
+  let incoming=parent.W1[:,4];
+  W1[:,4]=incoming/2;
+  for p in range(6) {
+    let col=p%columns;
+    if col==0 or col==columns-1 { b1[p]+=1/4; }
+  }
+}
+```
+
+```sh
+python -m skillforge.wsp_editor plan revise.wspl --parent diagonal.weights.json --output revise.plan.json
+python -m skillforge.wsp_editor apply revise.plan.json --parent diagonal.weights.json --output revised.weights.json
+python -m skillforge.wsp_editor diff diagonal.weights.json revised.weights.json
+python -m skillforge.wsp_editor probe revised.weights.json inputs.json --semantics numpy_f32 --output revised.probe.json
+```
+
+The same input now yields **[0.25, 0, 0.25, 0.25, 0.5, 0.25]**. The change at output 4 shows the effect of selecting one column of `W1`. The four quarter-point offsets come from `b1[p]+=1/4;`. Each statement reads the current candidate before making its writes. Later statements see those writes. Use `parent.W1` for the original weights and `let` to snapshot a value at a particular statement. A local binding expires at the closing brace and is fresh on the next iteration.
+
+**Inside an authoring harness**, use the target binding and reply format specified by that host. For example, the Go WSPL arm supplies the parent, substitutes the literal `{{PARENT_SHA256}}` in `artifact("parent",sha256="{{PARENT_SHA256}}")`, and accepts a fenced `wspl` reply for construction. The standalone CLI takes the actual candidate ID and a parent artifact file. A pinned study also sets its compiler version and budgets. [Go construction protocol](docs/wspl/GO_WSPL_REQUIRED_V1.md) · [Parent binding implementation](src/skillforge/go_zero_bridge.py)
+
+### Place a computation that runs on each input
+
+Use `if` in an edit when the decision depends on construction data, such as a grid coordinate. To make a value depend on an input **during inference**, express that computation in the network. This complete program places a circuit for `max(a-b,0)` into a two-input network with one ReLU hidden unit and one linear output.
+
+```wspl
+wspl 0.3;
+target base=dense(widths=[2,1,1], activations=[relu,linear]);
+circuit Excess(a:Real,b:Real) -> (score:Real) {
+  positive=relu(a-b);
+  score=positive;
+}
+edit base as candidate mode=fixed {
+  place Excess(a=x[0],b=x[1]) at auto { score=y[0]; } writes=replace_producers;
+}
+```
+
+`x[0]` and `x[1]` bind the input ports. `score=y[0]` pins the result to the output. `at auto` selects available hidden units and records their locations in the plan's `placements`. `writes=replace_producers` authorizes replacing the incoming weights and bias at mapped destinations. The probe rows `[[3,1],[1,3]]` yield outputs **[2]** and **[0]**. For topology changes such as splitting a shared weight or inserting a residual branch, use a graph-mode transaction with a host-supplied budget. [Graph editing examples](docs/wspl/WSP_GRAPH_SURGERY.md)
+
+### Common authoring mistakes
+
+| Symptom or intent | What to write or inspect |
+| --- | --- |
+| `zeros(3,4)` gives `constructor arity differs` | Pass the shape as one value, `zeros([3,4])`. Use `full([3,4],1/2)` for a filled matrix, or `W1=0;` to clear an existing tensor. |
+| Selecting a matrix row gives `explicit tensor rank required` | Name both axes. `W1[i,:]` selects a row, `W1[:,j]` a column, and `W1[i,j]` one coefficient. |
+| A division in an index gives `integer required` | Use `floordiv(p,width)` for the row and `p%width` for the column. `/` computes a rational value. `//` begins a comment. |
+| An update reads a value changed by a previous statement | Read `parent.W1[i,j]` to recover the initial coefficient or bind a local snapshot before the first write. |
+| A grid edit exhausts the loop budget | Count `height * width * number_of_offsets` per iterator invocation, including off-grid probes. Use the smallest offset table that expresses the intended pattern. |
+| A circuit placement fails | Inspect layer widths, activations, input bindings and output pins. Automatic placement needs free compatible hidden units and sometimes additional units to relay a signal across layers. |
+
+For exact statement forms, supported functions, numeric profiles and evidence declarations, use the [implemented syntax reference](docs/wspl/IMPLEMENTED_SYNTAX.md).
+
+## About WSPL
+
 **A typed programming interface for LLM-authored neural programs.**
 
 WSPL investigates whether an LLM can construct, inspect and repair useful neural
@@ -10,8 +113,6 @@ opaque tensors alone. The intended executable artifacts are neural weights.
 This is an early research prototype led by Kevin O'Connor. We distinguish a
 program matching its weights, a controller satisfying an input-output contract,
 and a robot satisfying a trajectory property. Each needs its own evidence.
-
-**Writing WSPL?** Start with the [WSPL 0.3 authoring manual](#wspl-03-authoring-manual). It walks through a complete edit, a second edit to the saved weights, and a probe with a known answer.
 
 ## Current research status
 
@@ -295,107 +396,6 @@ coverage and training budget together, so its measured gain applies to that comb
 change. [Results, comparisons and archived evidence](docs/wspl/NEURAL_CONTROLLERS_RESULTS.md)
 
 ## WSPL syntax: programs that construct weights
-
-### WSPL 0.3 authoring manual
-
-Use the **tensor editor** when the task gives you a network to modify or asks you to construct its weights. A file beginning with `wspl 0.3;` describes how to build one candidate. The editor runs the loops and conditionals while building it. Later, each inference runs the candidate network with the weights you wrote. If the task instead asks for a new typed scalar function with input bounds and contracts, start with `module Name { ... }` and use the [Core PWA walkthrough](#try-the-exact-scalar-reference).
-
-#### Write and run a first edit
-
-Suppose six inputs represent a two-row, three-column board. We want six outputs, each equal to the **sum of its diagonal neighbors**. Save this complete program as `diagonal.wspl`.
-
-```wspl
-wspl 0.3;
-target base=dense(widths=[6,6], activations=[linear], layout=in_out);
-const diagonal=[[-1,-1],[-1,1],[1,-1],[1,1]];
-
-edit base as candidate mode=fixed {
-  for r,c,rr,cc in grid_neighbors(2,3,diagonal) {
-    let center=3*r+c;
-    let neighbor=3*rr+cc;
-    W1[neighbor,center]=1;
-  }
-}
-```
-
-End `target`, `const`, `let` and tensor writes with `;`. Use braces for the bodies of `edit`, `for` and `if`. A top-level `const` names a value you can reuse across the program. Inside an edit, `let` binds a value within the current block.
-
-1. **Choose the shape.** `widths=[6,6]` gives six inputs and six outputs with one affine layer. The dense constructor initializes weights and biases to zero. Layer names start at 1 (`W1`, `b1`), and indices within each tensor start at 0.
-2. **Choose the direction.** In the declared `in_out` layout, `W1[i,j]` carries input `i` to output `j`. Thus `W1[neighbor,center]=1;` adds that neighbor's input to the center's output. For a supplied `out_in` target, the weight axes are reversed.
-3. **Describe the geometry.** Each row of `diagonal` is a `[row_offset,column_offset]` pair. `grid_neighbors(height,width,offsets)` binds the center to `r,c` and its in-bounds neighbor to `rr,cc`. It visits centers in row-major order and offsets in declaration order. Repeated offsets execute the body again. On this board the loop charges 24 probes and writes eight weights.
-4. **Keep the architecture fixed.** `base` names the declared target. `candidate` names the result. `mode=fixed` edits existing storage. Here every unwritten weight and every bias stays zero. The default numeric profile evaluates construction arithmetic exactly and rounds to FP32 on each write.
-
-In a Python 3.11 or 3.12 environment, install the editor from the repository root with `python -m pip install -e ".[editor]"`. In the directory containing `diagonal.wspl`, save `[[1,0,0,0,0,0]]` as `inputs.json`. Run the commands with fresh output filenames.
-
-```sh
-python -m skillforge.wsp_editor plan diagonal.wspl --output diagonal.plan.json
-python -m skillforge.wsp_editor apply diagonal.plan.json --output diagonal.weights.json
-python -m skillforge.wsp_editor inspect diagonal.weights.json --tensor W1 --limit 36
-python -m skillforge.wsp_editor probe diagonal.weights.json inputs.json --semantics numpy_f32 --output diagonal.probe.json
-```
-
-`plan` prints the candidate identity and the diff. `apply` replays the plan and saves the weights. In `diagonal.probe.json`, read `taps[0].y`. Its six entries should have the values **[0, 0, 0, 0, 1, 0]**. The top-left input has just one diagonal neighbor, the bottom-middle cell at index 4. This probe checks your row/column convention against an observable result.
-
-#### Revise an existing candidate
-
-For a follow-up edit, bind the saved parent with `artifact` and its **candidate ID** from the preceding plan. The digest below belongs to the first example. Save this program as `revise.wspl` to halve the incoming weights for output 4 and add a bias to the left and right columns.
-
-```wspl
-wspl 0.3;
-target base=artifact("diagonal",sha256="3787a519d902cd3c99b919b88a0210f65f0a4a36be8d3cf37a08616d8cfb2ebc");
-const columns=3;
-
-edit base as revised mode=fixed {
-  let incoming=parent.W1[:,4];
-  W1[:,4]=incoming/2;
-  for p in range(6) {
-    let col=p%columns;
-    if col==0 or col==columns-1 { b1[p]+=1/4; }
-  }
-}
-```
-
-```sh
-python -m skillforge.wsp_editor plan revise.wspl --parent diagonal.weights.json --output revise.plan.json
-python -m skillforge.wsp_editor apply revise.plan.json --parent diagonal.weights.json --output revised.weights.json
-python -m skillforge.wsp_editor diff diagonal.weights.json revised.weights.json
-python -m skillforge.wsp_editor probe revised.weights.json inputs.json --semantics numpy_f32 --output revised.probe.json
-```
-
-The same input now yields **[0.25, 0, 0.25, 0.25, 0.5, 0.25]**. The change at output 4 shows the effect of selecting one column of `W1`. The four quarter-point offsets come from `b1[p]+=1/4;`. Each statement reads the current candidate before making its writes. Later statements see those writes. Use `parent.W1` for the original weights and `let` to snapshot a value at a particular statement. A local binding expires at the closing brace and is fresh on the next iteration.
-
-**Inside an authoring harness**, use the target binding and reply format specified by that host. For example, the Go WSPL arm supplies the parent, substitutes the literal `{{PARENT_SHA256}}` in `artifact("parent",sha256="{{PARENT_SHA256}}")`, and accepts a fenced `wspl` reply for construction. The standalone CLI takes the actual candidate ID and a parent artifact file. A pinned study also sets its compiler version and budgets. [Go construction protocol](docs/wspl/GO_WSPL_REQUIRED_V1.md) · [Parent binding implementation](src/skillforge/go_zero_bridge.py)
-
-#### Place a computation that runs on each input
-
-Use `if` in an edit when the decision depends on construction data, such as a grid coordinate. To make a value depend on an input **during inference**, express that computation in the network. This complete program places a circuit for `max(a-b,0)` into a two-input network with one ReLU hidden unit and one linear output.
-
-```wspl
-wspl 0.3;
-target base=dense(widths=[2,1,1], activations=[relu,linear]);
-circuit Excess(a:Real,b:Real) -> (score:Real) {
-  positive=relu(a-b);
-  score=positive;
-}
-edit base as candidate mode=fixed {
-  place Excess(a=x[0],b=x[1]) at auto { score=y[0]; } writes=replace_producers;
-}
-```
-
-`x[0]` and `x[1]` bind the input ports. `score=y[0]` pins the result to the output. `at auto` selects available hidden units and records their locations in the plan's `placements`. `writes=replace_producers` authorizes replacing the incoming weights and bias at mapped destinations. The probe rows `[[3,1],[1,3]]` yield outputs **[2]** and **[0]**. For topology changes such as splitting a shared weight or inserting a residual branch, use a graph-mode transaction with a host-supplied budget. [Graph editing examples](docs/wspl/WSP_GRAPH_SURGERY.md)
-
-#### Common authoring mistakes
-
-| Symptom or intent | What to write or inspect |
-| --- | --- |
-| `zeros(3,4)` gives `constructor arity differs` | Pass the shape as one value, `zeros([3,4])`. Use `full([3,4],1/2)` for a filled matrix, or `W1=0;` to clear an existing tensor. |
-| Selecting a matrix row gives `explicit tensor rank required` | Name both axes. `W1[i,:]` selects a row, `W1[:,j]` a column, and `W1[i,j]` one coefficient. |
-| A division in an index gives `integer required` | Use `floordiv(p,width)` for the row and `p%width` for the column. `/` computes a rational value. `//` begins a comment. |
-| An update reads a value changed by a previous statement | Read `parent.W1[i,j]` to recover the initial coefficient or bind a local snapshot before the first write. |
-| A grid edit exhausts the loop budget | Count `height * width * number_of_offsets` per iterator invocation, including off-grid probes. Use the smallest offset table that expresses the intended pattern. |
-| A circuit placement fails | Inspect layer widths, activations, input bindings and output pins. Automatic placement needs free compatible hidden units and sometimes additional units to relay a signal across layers. |
-
-For exact statement forms, supported functions, numeric profiles and evidence declarations, use the [implemented syntax reference](docs/wspl/IMPLEMENTED_SYNTAX.md).
 
 ### What the implementation actually accepts
 
