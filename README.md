@@ -685,6 +685,8 @@ internal. Astra, target capacity and evaluation budgets stay matched across arms
 
 ## Experiments
 
+On the matched 6,000-game Go panel, a fresh twig (WSPL) 0.3 author won **67.63%**, compared with **36.32%** for the Takehi conventions (Python) baseline and **51.70%** for the earlier twig author. The fresh author used more output tokens than either prior author. [Go confirmation results and checkpoint](docs/wspl/GO_WSPL_CONFIRM03_V1_RESULTS.md)
+
 ### Neural operators and learned task composition
 
 Two small-model training stages connect WSPL neural operators to executable robot

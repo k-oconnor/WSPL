@@ -1,0 +1,77 @@
+{
+  "status": "complete",
+  "termination": "author_final_after_all_passes",
+  "manifest_sha256": "cc589c9317b67e109124c6789cc0300c2edcee0e2c0dabe6f0479566b7a57902",
+  "passes": 50,
+  "feedback_attempts": 50,
+  "attempted_author_turns": 100,
+  "construction_executions": 49,
+  "accepted_wspl_constructions": 37,
+  "active_seconds": 2706.625,
+  "final": {
+    "manifest_sha256": "cc589c9317b67e109124c6789cc0300c2edcee0e2c0dabe6f0479566b7a57902",
+    "nonzero": 26683,
+    "parameters": 1480274,
+    "path": "final.npz",
+    "sha256": "49663718e429008c4e02549439ec76f50de4bd3e86d73de264c7acc0d2130353",
+    "weight_sha256": "5980f821dedd8f1f192de8fb39bf62f3679d3b3ad12880d271c183458d8f94af"
+  },
+  "started_utc": "2026-12-08T04:20:34.570083+00:00",
+  "finished_utc": "2026-12-08T05:06:01.065244+00:00",
+  "context_compacted": false,
+  "matches_pass_50_weights": true,
+  "final_opponents": {
+    "ppo_s0": {
+      "endings": {
+        "move_limit": 110,
+        "repetition": 45,
+        "two_passes": 1845
+      },
+      "games": 2000,
+      "mean_area_margin": 42.13349914550781,
+      "mean_game_length": 118.569,
+      "mean_network_passes": 7.0455,
+      "mean_stones_captured": 67.2865,
+      "mean_stones_lost": 10.0435,
+      "score": 0.7225,
+      "wins": 1445
+    },
+    "ppo_s1": {
+      "endings": {
+        "move_limit": 60,
+        "repetition": 53,
+        "two_passes": 1887
+      },
+      "games": 2000,
+      "mean_area_margin": 26.54050064086914,
+      "mean_game_length": 109.2135,
+      "mean_network_passes": 5.332,
+      "mean_stones_captured": 47.271,
+      "mean_stones_lost": 14.4515,
+      "score": 0.5935,
+      "wins": 1187
+    },
+    "ppo_s2": {
+      "endings": {
+        "move_limit": 121,
+        "repetition": 41,
+        "two_passes": 1838
+      },
+      "games": 2000,
+      "mean_area_margin": 43.415000915527344,
+      "mean_game_length": 120.5615,
+      "mean_network_passes": 7.2125,
+      "mean_stones_captured": 69.1755,
+      "mean_stones_lost": 10.7315,
+      "score": 0.713,
+      "wins": 1426
+    }
+  },
+  "cumulative_token_usage": {
+    "cache_write_input_tokens": 0,
+    "cached_input_tokens": 6211328,
+    "input_tokens": 6291456,
+    "output_tokens": 51923,
+    "reasoning_output_tokens": 38160
+  }
+}
