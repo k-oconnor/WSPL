@@ -960,6 +960,19 @@ controller proof remain future work. See the [full results and limitations](docs
 [machine-readable audit](docs/wspl/astra_native_v2_results.json) and
 [all three authored replies](artifacts/astra_breakout_native_v2/README.md).
 
+#### Asterix and Seaquest
+
+GPT-6 Astra (xhigh) wrote three one-shot policies per interface per game. Direct-edit authors received MIT's released prompt verbatim. Twig 0.3 authors received the same game, network and scoring instructions with twig-specific syntax, including the reserved-name rule. Each policy played the same 1,000 episode seeds for its game. The unit of comparison is an independently authored policy.
+
+| Game | Twig returns (three policies) | Twig mean | Direct literal returns (three policies) | Direct literal mean | MIT checkpoint on our seeds |
+| --- | --- | ---: | --- | ---: | ---: |
+| Asterix | 46.602, 41.084, 57.795 | 48.494 | 23.092, 20.668, 82.786 | 42.182 | 52.075 |
+| Seaquest | 41.235, 30.915, 50.553 | 40.901 | 6.930, 1.941, 1.350 | 3.407 | 54.661 |
+
+**Returns showed substantial Markov trajectory noise.** For the highest-scoring Asterix policy (direct edits), individual episode returns had a standard deviation of 54.8 around a mean of 82.8. Averaging 1,000 episodes reduces uncertainty about that policy's mean. It still leaves just three author draws per interface. On Asterix, direct edits produced both the highest and lowest policy means. On Seaquest, all three twig policies outscored all three fresh direct-edit policies, while MIT's released policy outscored all six. These draws do not establish general superiority for either interface.
+
+Before the reserved-name correction, one Asterix twig submission failed compilation and one Seaquest twig attempt timed out. Renaming the Asterix loop variable from `y` to `grid_row` yielded 61.585 in a separate diagnostic, excluded from the comparison means. [MIT prompts, checkpoints and published scores](https://github.com/RikiyaT/lm_understand-logs/tree/4d09ba6d6a7e891dd8063974dfe81b3d78e3494f/exp5_write_from_scratch)
+
 ## Path to Recursive Twin Improvement
 
 **Recursive Twin Improvement (RTI)** is a proposed learning loop in which two
