@@ -1101,5 +1101,20 @@ ongoing research program. It is separate from legacy Gravemind, RBL-RMV and TNST
 projects; their artifacts are not silently relabelled as WSPL results.
 
 GitHub: https://github.com/k-oconnor/WSPL (private research archive).
-No redistribution license has been selected. Nothing in the proposed experiment
-program authorizes new API spending, training, deployment or physical hardware use.
+Nothing in the proposed experiment program authorizes new API spending, training,
+deployment or physical hardware use.
+
+## License
+
+Copyright 2026 Mohammad Askari and Kevin O'Connor.
+
+This repository is source-available under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify and share it
+for any noncommercial purpose, including research and teaching, provided you pass
+along the license terms and the `Required Notice` line in [NOTICE](NOTICE).
+Commercial use requires a separate license from the copyright holders.
+
+The software comes as is, without any warranty, and the authors are not liable for
+any damages arising from its use; see the No Liability section of the license.
+
+Third-party material keeps its own license; see [Provenance](provenance/README.md).

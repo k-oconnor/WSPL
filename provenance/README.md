@@ -7,4 +7,4 @@ This project is a fresh repository. index.json records the exact origin/hash of 
 - toy_world/adamw_comparison.png is the antecedent plot, with the old study's assumptions, not a robotic-control result.
 - Legacy robot models and the reported remote-workstation RBL-RMV run remain external evidence with the scope described in docs/EVIDENCE.md.
 
-Machine-specific sibling paths are recorded descriptively, not imported as runtime dependencies. A public GitHub remote and project redistribution license have not been selected.
+Machine-specific sibling paths are recorded descriptively, not imported as runtime dependencies. The project's own work is licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE.md and NOTICE); third-party material recorded here keeps its upstream license. Public visibility of the GitHub remote has not been selected.
