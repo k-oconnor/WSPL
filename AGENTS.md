@@ -992,7 +992,7 @@ The registry records three explicit user-approved pilot identities: two failed a
 
 ## Repo hygiene
 
-Keep data, credentials, model binaries, simulator outputs and machine-specific bindings out of Git. Use artifacts/local_paths.json for local external paths. Do not commit legacy checkpoints or bulk datasets. Do not push or create a public remote unless requested. Keep source provenance for any copied code. Project license (December 11, 2026): PolyForm Noncommercial 1.0.0, copyright Mohammad Askari and Kevin O'Connor; see LICENSE.md and NOTICE. Third-party material keeps its upstream license.
+Keep data, credentials, model binaries, simulator outputs and machine-specific bindings out of Git. Use artifacts/local_paths.json for local external paths. Do not commit legacy checkpoints or bulk datasets. Do not push or create a public remote unless requested. Keep source provenance for any copied code. Project license (December 11, 2026): PolyForm Noncommercial 1.0.0, copyright Kevin O'Connor and Mohammad Askari; see LICENSE.md and NOTICE. Third-party material keeps its upstream license.
 
 On November 3 Kevin explicitly requested a GitHub repository/README and continued development. The archive is https://github.com/k-oconnor/WSPL, created private under the authenticated account, with local Skillforge unchanged and origin/main tracking it. Updating that archive is authorized; public visibility was not selected (a license was chosen later; see Repo hygiene). Small non-executable generated JSON weight examples are tracked as engineering artifacts; training checkpoints remain excluded.
 

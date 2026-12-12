@@ -1106,7 +1106,7 @@ deployment or physical hardware use.
 
 ## License
 
-Copyright 2026 Mohammad Askari and Kevin O'Connor.
+Copyright 2026 Kevin O'Connor and Mohammad Askari.
 
 This repository is source-available under the
 [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify and share it
