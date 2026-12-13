@@ -1,5 +1,19 @@
 # WSPL: Weight Space Programming Language
 
+## Citation
+
+If you use this code, please cite our paper (see also [CITATION.cff](CITATION.cff)):
+
+```bibtex
+@unpublished{oconnor2026twig,
+  title  = {{twig}: A Weight Space Programming Language},
+  author = {O'Connor, Kevin and Askari, Mohammad and Song, Daniel and Cheng, Guang},
+  year   = {2026},
+  note   = {Manuscript in preparation},
+  url    = {https://github.com/k-oconnor/WSPL}
+}
+```
+
 ## WSPL 0.3 authoring manual
 
 Use the **tensor editor** when the task gives you a network to modify or asks you to construct its weights. A file beginning with `wspl 0.3;` describes how to build one candidate. The editor runs the loops and conditionals while building it. Later, each inference runs the candidate network with the weights you wrote. If the task instead asks for a new typed scalar function with input bounds and contracts, start with `module Name { ... }` and use the [Core PWA walkthrough](#try-the-exact-scalar-reference).

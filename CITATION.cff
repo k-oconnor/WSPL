@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "WSPL: Weight Space Programming Language"
+type: software
+authors:
+  - family-names: "O'Connor"
+    given-names: Kevin
+    affiliation: "University of California, Los Angeles"
+  - family-names: Askari
+    given-names: Mohammad
+    affiliation: "University of California, Los Angeles"
+repository-code: "https://github.com/k-oconnor/WSPL"
+license: PolyForm-Noncommercial-1.0.0
+preferred-citation:
+  type: unpublished
+  title: "twig: A Weight Space Programming Language"
+  authors:
+    - family-names: "O'Connor"
+      given-names: Kevin
+      affiliation: "University of California, Los Angeles"
+    - family-names: Askari
+      given-names: Mohammad
+      affiliation: "University of California, Los Angeles"
+    - family-names: Song
+      given-names: Daniel
+      affiliation: "University of California, Los Angeles"
+    - family-names: Cheng
+      given-names: Guang
+      affiliation: "University of California, Los Angeles"
+  year: 2026
+  notes: "Manuscript in preparation"
+  url: "https://github.com/k-oconnor/WSPL"
