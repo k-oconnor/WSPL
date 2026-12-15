@@ -8,8 +8,8 @@ contracts. The 0.2 and 0.3 reference below still applies to their original heade
 This reference describes the parsers and interpreters shipped with this repository.
 It separates syntactic acceptance from semantic validation and verification.
 An accepted source file can still fail shape, type, placement, resource-budget or
-proof checks. The [README](../../README.md#what-the-implementation-actually-accepts)
-contains the core statement grammars and function whitelists.
+proof checks. The [editing guide](EDITING_GUIDE.md#statement-grammar) includes
+the shared statement grammar and lists of supported functions.
 
 ## 1. Core PWA modules
 

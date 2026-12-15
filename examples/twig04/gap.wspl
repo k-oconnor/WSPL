@@ -1,0 +1,6 @@
+wspl 0.4;
+target base = dense(widths=[2,1], activations=[relu], layout=in_out);
+
+edit base as gap mode=fixed {
+    W1[:,0] = [1,-1];
+}
