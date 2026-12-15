@@ -1,3 +1,9 @@
+## Writing Twig programs
+
+For Twig language tasks, start with [the agent README](AGENT_README.md). It covers source-only replies, parent binding, activation captures and verification. The repository's [source approval rules](#source-approval) apply to scientific runs.
+
+## Research history
+
 November9 research decision: user regards simpler-network WSP results as useful,
 but transformer/SmolLM experiments do not warrant integration into the main design.
 Archive all experimental source/findings without promoting a new capability.
@@ -1140,4 +1146,4 @@ Kevin authorized trying a neural DSL with chainable robot operator blocks. Isola
 
 ## November 17, 2026 neural controller results publication
 
-The controller author and both executive studies completed. See docs/wspl/NEURAL_CONTROLLERS_RESULTS.md and artifacts/neural_controllers for protocols, replies, reserved tasks, scores and representative traces. The expanded curriculum achieved210/224 ordinary mission successes versus124/224for the previous executive on identical panels,86improvements and zero regressions. Unseen6–8object lengths scored88/96. All256programs compiled. Jammed safe failure scored28/32versus13/32. Reference checks all passed. The work uses supplied planner supervision, frozen neural operators and a kinematic workcell. No new experiment is authorized by this publication. Scientific manifests, machine-specific approval registries, model checkpoints and full execution traces remain in the local isolated study archives. The current executive source implements v2; archived v1 runner/task code is under artifacts/neural_controllers/neural_executive_v1/source.
+The controller author and both executive studies completed. See docs/wspl/NEURAL_CONTROLLERS_RESULTS.md and artifacts/neural_controllers for protocols, replies, reserved tasks, scores and representative traces. The expanded curriculum achieved210/224 ordinary mission successes versus124/224for the previous executive on identical panels,86improvements and zero regressions. Unseen6â€“8object lengths scored88/96. All256programs compiled. Jammed safe failure scored28/32versus13/32. Reference checks all passed. The work uses supplied planner supervision, frozen neural operators and a kinematic workcell. No new experiment is authorized by this publication. Scientific manifests, machine-specific approval registries, model checkpoints and full execution traces remain in the local isolated study archives. The current executive source implements v2; archived v1 runner/task code is under artifacts/neural_controllers/neural_executive_v1/source.

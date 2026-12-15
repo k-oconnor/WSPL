@@ -2,7 +2,7 @@
 
 Twig is a weight space programming language. Use a `.wspl` program to build neural networks from scratch or edit trained weights. Loops, functions and linear solves run at build time. The resulting network needs no Twig runtime for inference.
 
-[Quickstart](#run-your-first-program) · [Language reference](docs/wspl/IMPLEMENTED_SYNTAX.md) · [Twig 0.4 guide](docs/wspl/TWIG_0_4.md) · [Examples](docs/wspl/EDITING_GUIDE.md) · [Experiments](experiments/README.md)
+[Quickstart](#run-your-first-program) · [Agent README](AGENT_README.md) · [Language reference](docs/wspl/IMPLEMENTED_SYNTAX.md) · [Twig 0.4 guide](docs/wspl/TWIG_0_4.md) · [Examples](docs/wspl/EDITING_GUIDE.md) · [Experiments](experiments/README.md)
 
 ## What you can do with Twig
 
