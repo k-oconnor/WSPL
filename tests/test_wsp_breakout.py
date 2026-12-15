@@ -102,7 +102,17 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaises(ValueError):EditPlan.load(path/'plan.json')
 
     def test_common_prompt_excludes_original_skipping_instruction(self):
-        original=(ROOT/'data/csail_breakout_reference_v1/exp5_write_from_scratch/runs/breakout/message.txt').read_text(encoding='utf-8')
+        original = ('THE GAME: fixture\nTHE INPUT: pixels\nTHE NETWORK (toy)\n'
+                    'a statement that cannot be read is skipped')
+        self.check_prompt(original)
+
+    def test_original_prompt_when_available(self):
+        path = ROOT / 'data/csail_breakout_reference_v1/exp5_write_from_scratch/runs/breakout/message.txt'
+        if not path.exists():
+            self.skipTest('optional original Breakout prompt unavailable')
+        self.check_prompt(path.read_text(encoding='utf-8'))
+
+    def check_prompt(self, original):
         a=prompt(original,'shared guide','native');b=prompt(original,'shared guide','wspl')
         self.assertEqual(a.rsplit('SELECTED ARM:',1)[0],b.rsplit('SELECTED ARM:',1)[0])
         self.assertIn('THE INPUT',a);self.assertNotIn('a statement that cannot be read is skipped',a)

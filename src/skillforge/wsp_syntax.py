@@ -1,4 +1,4 @@
-"""Bounded, data-only WSPL 0.2 and 0.3 editor parser."""
+"""Bounded, data-only WSPL 0.2 through 0.4 editor parser."""
 from dataclasses import dataclass
 import ast
 import functools
@@ -119,7 +119,15 @@ class Reader:
         self.take('{'); rows = []
         while self.tok.text != '}':
             span = dict(line=self.tok.line, column=self.tok.column)
-            if self.tok.text in ('replace','transplant','add_residual'):
+            if (self.version == '0.4' and self.tok.text == 'write'
+                    and self.tokens[self.i+1].text.isidentifier()):
+                self.take()
+                site = self.name()
+                fields = self.graph_fields()
+                if set(fields) != {'read', 'emit', 'strength'} or not all(isinstance(v, str) for v in fields.values()):
+                    self.fail('write requires read, emit and strength expressions')
+                rows.append(dict(kind='rank_one', site=site, fields=fields, span=span))
+            elif self.tok.text in ('replace','transplant','add_residual'):
                 kind=self.take(); selected=None
                 if kind=='replace':
                     selected=self.name();self.take('with')
@@ -147,7 +155,7 @@ class Reader:
             elif self.tok.text == 'for':
                 self.take(); name = self.name()
                 if self.tok.text == ',':
-                    if self.version != '0.3':
+                    if self.version == '0.2':
                         self.fail('grid_neighbors requires wspl 0.3')
                     names = [name]
                     for _ in range(3):
@@ -239,20 +247,120 @@ class Reader:
         self.take('}')
         return dict(target=name, views=views, hypotheses=hypotheses, claims=claims)
 
+    def contract(self, edit):
+        self.take('contract')
+        self.take(edit['name'])
+        self.take('against')
+        self.take(edit['parent'])
+        self.take('{')
+        rules = []
+        while self.tok.text != '}':
+            kind = self.take()
+            metric = self.take()
+            if kind not in ('improve', 'preserve', 'require') or metric not in ('accuracy', 'paired_accuracy', 'nll'):
+                self.fail('invalid empirical contract rule or metric')
+            self.take('(')
+            panel = self.name()
+            self.take(')')
+            self.take('within' if kind == 'preserve' else '<=' if kind == 'require' and metric == 'nll' else '>=')
+            value = self.take()
+            if not re.fullmatch(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', value):
+                self.fail('nonnegative decimal threshold required')
+            threshold = float(value)
+            if threshold == float('inf') or (metric != 'nll' and threshold > 1):
+                self.fail('threshold outside metric range')
+            self.take(';')
+            rules.append(dict(kind=kind, metric=metric, panel=panel, threshold=threshold))
+        self.take('}')
+        if not rules:
+            self.fail('empty empirical contract')
+        return rules
+
+    def precision(self, *, storage=False):
+        from .wsp_precision import FORMATS, STORAGE
+        allowed = STORAGE if storage else FORMATS
+        if self.tok.text not in allowed:
+            self.fail('precision must be one of ' + ', '.join(allowed))
+        return self.take()
+
+    def override(self):
+        if self.version == '0.4' and self.tok.text == 'precision':
+            self.take()
+            self.take('=')
+            return self.precision()
+        return None
+
+    def function(self):
+        self.take('(')
+        params = []
+        while self.tok.text != ')':
+            param = self.name()
+            if param in params or len(params) >= 16:
+                self.fail('expected at most 16 distinct function parameters')
+            params.append(param)
+            if self.tok.text != ',':
+                break
+            self.take(',')
+        self.take(')')
+        precision = self.override()
+        self.take('{')
+        self.take('return')
+        body = self.until({';'})
+        self.take(';')
+        self.take('}')
+        expression(body)
+        return dict(params=params, precision=precision, body=body)
+
     def program(self):
         self.take('wspl')
-        if self.tok.text not in ('0.2', '0.3'):
-            self.fail('expected WSPL editor version 0.2 or 0.3')
+        if self.tok.text not in ('0.2', '0.3', '0.4'):
+            self.fail('expected WSPL editor version 0.2, 0.3 or 0.4')
         self.version = self.take()
         self.take(';')
         out = dict(target=None, constants=[], circuits={}, regions={}, edit=None, descriptions=[])
         names = set()
-        while self.tok.text in ('target', 'const', 'circuit', 'region'):
+        declarations = {'target', 'const', 'circuit', 'region'}
+        if self.version == '0.4':
+            declarations.update(('site', 'let', 'fn'))
+            out.update(sites={}, representations=[], contracts=[], functions={}, precision={})
+            if self.tok.text == 'precision':
+                self.take()
+                while self.tok.text != ';':
+                    field = self.name()
+                    if field not in ('compute', 'storage') or field in out['precision']:
+                        self.fail('unique compute or storage precision expected')
+                    self.take('=')
+                    out['precision'][field] = self.precision(storage=field == 'storage')
+                if not out['precision']:
+                    self.fail('empty precision declaration')
+                self.take(';')
+        while self.tok.text in declarations:
+            span = dict(line=self.tok.line, column=self.tok.column)
             kind = self.take(); name = self.name()
             if name in names or name in {'parent', 'x', 'y'} or re.fullmatch(r'[Wbh]\d+', name):
                 self.fail('duplicate/reserved declaration name')
             names.add(name)
-            if kind=='region':
+            if kind == 'fn':
+                out['functions'][name] = self.function()
+            elif kind == 'site':
+                self.take('=')
+                self.take('linear')
+                self.take('(')
+                tensor = self.name()
+                self.take(',')
+                self.take('layout')
+                self.take('=')
+                layout = self.name()
+                if layout not in ('in_out', 'out_in'):
+                    self.fail('linear site requires in_out or out_in layout')
+                self.take(')')
+                self.take(';')
+                out['sites'][name] = dict(tensor=tensor, layout=layout)
+            elif kind == 'let':
+                self.take('=')
+                out['representations'].append(dict(name=name, expression=self.until({';'}), span=span))
+                self.take(';')
+            elif kind=='region':
                 self.take('in');target=self.name()
                 out['regions'][name]=dict(target=target,fields=self.graph_fields())
             elif kind in ('target', 'const'):
@@ -264,7 +372,9 @@ class Reader:
                 else:
                     out['constants'].append(dict(name=name, expression=expr))
             else:
-                inputs = self.ports(); self.take('->'); outputs = self.ports(); self.take('{')
+                inputs = self.ports(); self.take('->'); outputs = self.ports()
+                precision = self.override()
+                self.take('{')
                 if set(inputs) & set(outputs):
                     self.fail('input/output names overlap')
                 assignments = []; assigned = set(inputs)
@@ -280,6 +390,8 @@ class Reader:
                 if not set(outputs) <= assigned:
                     self.fail('unassigned circuit output')
                 out['circuits'][name] = dict(inputs=inputs, outputs=outputs, assignments=assignments)
+                if precision:
+                    out['circuits'][name]['precision'] = precision
         if out['target'] is None:
             self.fail('target declaration required')
         if self.tok.text == 'edit':
@@ -304,6 +416,8 @@ class Reader:
                 self.fail('unsupported numeric profile')
             if (mode=='graph') != (budget is not None):self.fail('graph mode requires a host budget; fixed mode does not accept one')
             out['edit'] = dict(parent=parent, name=name, mode=mode, budget=budget, numeric=numeric, body=self.statements())
+        if self.version == '0.4' and out['edit'] and self.tok.text == 'contract':
+            out['contracts'] = self.contract(out['edit'])
         while self.tok.text == 'describe':
             out['descriptions'].append(self.description())
         if self.tok.text != '<EOF>':

@@ -1,4 +1,4 @@
-"""First-pass WSP editor: plan/apply, immutable tensors and explicit placement.
+"""Twig weight space editor: plan/apply, immutable tensors and explicit placement.
 
 CLI and Python API only. No model calls, training, deployment or admission.
 """
@@ -20,13 +20,15 @@ from .wsp_artifact import TensorArtifact, Bits, canonical, digest, fraction, rou
 from .wsp_values import Arithmetic, Limits, BUILTINS, integer, scalar, pack, unpack, numeric
 from .wsp_syntax import parse, expression
 from .wsp_circuit import place
+from .wsp_precision import encode, round_fraction
 
 
 @functools.lru_cache(maxsize=None)
 def implementation_id():
     paths = ('wsp_artifact.py', 'wsp_syntax.py', 'wsp_values.py', 'wsp_circuit.py',
              'wsp_editor.py', 'wsp_evidence.py', 'wsp_graph.py', 'wsp_surgery.py',
-             'native_weight_edits.py', 'csail_breakout.py')
+             'native_weight_edits.py', 'csail_breakout.py', 'wsp_geometry.py',
+             'wsp_representation.py', 'wsp_contracts.py', 'wsp_composition.py', 'wsp_precision.py')
     return digest({p: hashlib.sha256(Path(__file__).with_name(p).read_bytes()).hexdigest() for p in paths})
 
 
@@ -46,7 +48,7 @@ def _config(node):
     raise ValueError('literal target configuration required')
 
 
-def _target(record, parent, limits):
+def _target(record, parent, limits, precision=None):
     node = expression(record['expression']).body
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
         raise ValueError('dense(...) or artifact(...) target required')
@@ -58,6 +60,11 @@ def _target(record, parent, limits):
     if node.func.id == 'dense':
         if node.args or set(kwargs)-{'widths', 'activations', 'layout', 'storage', 'init'} or not {'widths', 'activations'} <= set(kwargs):
             raise ValueError('invalid dense constructor arguments')
+        if precision is None and kwargs.get('storage', 'f32') != 'f32':
+            raise ValueError('low precision storage requires wspl 0.4')
+        if precision and 'storage' in precision:
+            if kwargs.setdefault('storage', precision['storage']) != precision['storage']:
+                raise ValueError('target and program storage differ')
         declared = TensorArtifact.dense(**kwargs, max_elements=limits.max_elements)
         if parent is not None and parent.sha256 != declared.sha256:
             raise ValueError('provided parent differs from declared zero target')
@@ -67,6 +74,10 @@ def _target(record, parent, limits):
             raise ValueError('artifact requires a name and exact sha256')
         if parent is None or parent.sha256 != kwargs['sha256']:
             raise ValueError('missing parent or artifact identity differs')
+        if parent.packed and precision is None:
+            raise ValueError('packed storage requires wspl 0.4')
+        if precision and precision.get('storage', parent.storage) != parent.storage:
+            raise ValueError('target and program storage differ')
         return parent.within(limits.max_elements)  # Immutable; only the element limit can differ.
     raise ValueError('unsupported target constructor')
 
@@ -101,6 +112,8 @@ class Builder:
         self.limits = limits
         self.writes = []; self.rounding = []; self.rounded_count = 0
         self.placements = []; self.reserved = set(); self.touched = {}
+        self.representations = None
+        self.fully_touched = set()
         self.statements = 0; self.loop_iterations = 0
         self.local_elements = 0
 
@@ -120,7 +133,7 @@ class Builder:
             value = np.broadcast_to(value, target.shape)
         except ValueError as exc:
             raise ValueError('RHS does not broadcast to selected shape') from exc
-        fast = self._fast_words(op, target, rhs)
+        fast = self._fast_words(op, target, rhs) if self.parent.storage == 'f32' and not self.arithmetic.compute else None
         if fast is None:
             converted = self._reference_words(name, op, target, value, indices)
         else:
@@ -142,15 +155,24 @@ class Builder:
             if op != '=':
                 a, b = fraction(old), fraction(item.value) if isinstance(item, Bits) else item
                 item = a+b if op == '+=' else a-b if op == '-=' else a*b
-            if isinstance(item, Bits):
+            if isinstance(item, Bits) and ((self.parent.storage == 'f32' and not self.arithmetic.compute)
+                                           or item.value in (0, 0x80000000)):
                 word = item.value
             else:
+                if isinstance(item, Bits):
+                    item = fraction(item.value)
                 self.arithmetic.bounded(np.array(item, dtype=object))
-                word = round_f32(item)
+                computed = round_fraction(item, self.arithmetic.compute)
+                rounded = round_fraction(computed, self.parent.storage) if self.parent.storage != 'f32' else computed
+                word = round_f32(rounded)
+                if not rounded and item < 0:
+                    word = 0x80000000
                 if fraction(word) != item:
                     self.rounded_count += 1
                     if len(self.rounding) < 64:
-                        self.rounding.append(dict(tensor=name, flat_index=int(flat), requested=str(item), stored=str(fraction(word)), bits=f'{word:08x}'))
+                        raw = encode(np.array([word], np.uint32).view(np.float32), self.parent.storage)
+                        self.rounding.append(dict(tensor=name, flat_index=int(flat), requested=str(item),
+                                                  stored=str(fraction(word)), bits=raw[::-1].hex()))
             converted.append(word)
         return converted
 
@@ -327,7 +349,8 @@ class Builder:
                 self.arithmetic.local_names.remove(name)
 
     def check_binding(self, name):
-        if (name in self.arithmetic.constants or name in self.arrays or name in BUILTINS
+        if ((self.representations and name in self.representations.reserved)
+                or name in self.arithmetic.constants or name in self.arrays or name in BUILTINS
                 or name in {'parent', 'x', 'y'} or re.fullmatch(r'h\d+', name)):
             raise ValueError(f'{name} shadows a binding')
 
@@ -375,6 +398,8 @@ class Builder:
             try:
                 if row['kind'] == 'write':
                     self.raw(row, profile)
+                elif row['kind'] == 'rank_one':
+                    self.representations.write(row)
                 elif row['kind'] == 'let':
                     if profile != 'exact_to_storage':
                         raise ValueError('let requires exact_to_storage')
@@ -421,7 +446,15 @@ class Builder:
                         raise ValueError('placement needs exact profile and a declared circuit')
                     for old in self.placements:
                         old['later_edits_may_invalidate'] = True
-                    report = place(row, circuits[row['name']], self.parent_graph, self.arithmetic, self.write, self.reserved)
+                    circuit = circuits[row['name']]
+                    saved = self.arithmetic.compute
+                    self.arithmetic.compute = circuit.get('precision', saved)
+                    try:
+                        report = place(row, circuit, self.parent_graph, self.arithmetic, self.write, self.reserved)
+                        if self.arithmetic.compute:
+                            report['precision'] = self.arithmetic.compute
+                    finally:
+                        self.arithmetic.compute = saved
                     self.placements.append(report)
             except EditError:
                 raise
@@ -456,11 +489,21 @@ class EditPlan:
         return cls(canonical(d['body']))
 
 
-def plan(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None, budgets=None):
+def plan(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None, budgets=None, captures=None):
     tree = parse(source)
-    parent = _target(tree['target'], parent, limits)
+    parent = _target(tree['target'], parent, limits, tree.get('precision'))
     bound = {k: unpack(pack(v), limits) for k, v in (bindings or {}).items()}
     builder = Builder(parent, bound, limits)
+    if 'precision' in tree:
+        functions = tree['functions']
+        if set(functions) & (BUILTINS | set(builder.arrays) | {'normalize','mean','contrast','observe',
+                             'project','reject','subspace','solve_readout','whiten','mod','floordiv'}):
+            raise EditError('function shadows a tensor or builtin')
+        builder.arithmetic.functions = functions
+        builder.arithmetic.compute = builder.arithmetic.default_compute = tree['precision'].get('compute')
+        if (tree['precision'] or functions or parent.packed) and tree['edit'] and (
+                tree['edit']['mode'] != 'fixed' or tree['edit']['numeric'] != 'exact_to_storage'):
+            raise EditError('precision and functions require a fixed edit with the default profile')
     if tree['edit'] and tree['edit']['mode']=='graph':
         from .wsp_surgery import GraphContext
         if tree['edit']['numeric']!='exact_to_storage':raise ValueError('graph mode requires exact_to_storage')
@@ -472,6 +515,24 @@ def plan(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None,
             raise EditError('constant shadows a reserved name')
         builder.arithmetic.constants[const['name']] = builder.arithmetic.run(const['expression'])
     profile = tree['edit']['numeric'] if tree['edit'] else 'exact_to_storage'
+    if 'sites' in tree:
+        from .wsp_representation import Representations
+        from .wsp_geometry import InfeasibleReadout
+        builder.representations = Representations(builder, tree, {} if captures is None else captures)
+        for row in tree['representations']:
+            builder.statements += 1
+            try:
+                if builder.statements > limits.max_statements:
+                    raise ValueError('statement expansion budget exhausted')
+                builder.representations.bind(row)
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                error = EditError(str(exc), row['span'])
+                if isinstance(exc, InfeasibleReadout):
+                    error.diagnostic.update(status='INFEASIBLE', geometry=exc.diagnostics)
+                raise error from exc
+        builder.local_elements = builder.representations.live
+    elif captures is not None:
+        raise EditError('captures require wspl 0.4')
     if profile == 'native_numpy_v1' and (tree['constants'] or tree['circuits']):
         raise EditError('native compatibility profile supports literal edits only')
     if tree['edit']:
@@ -484,8 +545,9 @@ def plan(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None,
         artifact = parent if d['target'] == tree['target']['name'] else candidate
         descriptions.append(describe(artifact, d).to_dict())
     changed = diff(parent, candidate, limit=0)
+    geometry = builder.representations.receipt() if builder.representations else None
     body = dict(format='wsp.edit_plan.v1', implementation_id=implementation_id(), source=source,
-                parent=parent.document(), parent_id=parent.sha256, candidate=candidate.document(), candidate_id=candidate.sha256,
+                parent=parent.plan_reference(), parent_id=parent.sha256, candidate=candidate.plan_reference(), candidate_id=candidate.sha256,
                 limits=asdict(limits), bindings={k:pack(v) for k,v in bound.items()}, numeric_profile=profile,
                 native_runtime=dict(numpy=np.__version__) if profile=='native_numpy_v1' else None,
                 writes=builder.writes, placements=builder.placements, descriptions=descriptions,
@@ -494,32 +556,54 @@ def plan(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None,
                 touched={k:np.unique(np.concatenate(v)).tolist() if v else [] for k,v in builder.touched.items()}, diff=changed,
                 graph_edits=builder.graph_context.receipt() if builder.graph_context else None,
                 status='NO_CHANGE' if candidate.sha256==parent.sha256 else 'STAGED', admission='not_performed')
+    if geometry is not None:
+        body.update(geometry=geometry, captures=builder.representations.captures,
+                    contracts=tree['contracts'], contract_status='UNEVALUATED')
+        for tensor in builder.fully_touched:
+            body['touched'][tensor] = 'all'
+        if builder.fully_touched:
+            body['numeric_profile'] = 'exact_to_storage+rank_one_numpy_f64_to_f32'
+        body['precision'] = dict(compute=builder.arithmetic.compute or 'exact', storage=parent.storage,
+                                 functions={k: v['precision'] or 'inherit' for k, v in tree['functions'].items()})
+        if tree['precision'] or parent.packed or tree['functions']:
+            body['numeric_profile'] = 'twig_declarative_v1'
     staged = EditPlan(canonical(body))
     object.__setattr__(staged, '_candidate', candidate)  # Cache only; identity is the text.
     return staged
 
 
+def resolve_parent(body, parent=None):
+    if parent is not None:
+        return parent
+    if body['parent'].get('format') == 'wsp.external_tensor.v1':
+        raise ValueError('large plan needs the original bank as parent (CLI --parent)')
+    return TensorArtifact(body['parent'], max_elements=body['limits']['max_elements'])
+
+
 def apply(edit_plan, *, parent, expected_parent_id):
     d = edit_plan.to_dict()
-    if d.get('format') != 'wsp.edit_plan.v1' or d.get('implementation_id') != implementation_id():
+    if d.get('format') not in ('wsp.edit_plan.v1', 'wsp.composition.v1') or d.get('implementation_id') != implementation_id():
         raise ValueError('stale or unsupported plan implementation')
     if parent.sha256 != expected_parent_id or parent.sha256 != d['parent_id']:
         raise ValueError('stale parent identity')
     limits = Limits(**d['limits'])
+    if d['format'] == 'wsp.composition.v1':
+        from .wsp_composition import replay_composition
+        return replay_composition(edit_plan, parent, limits)
     graph=d.get('graph_edits');artifacts={};budgets={}
     if graph:
         from .wsp_graph import GraphBudget
         artifacts={k:TensorArtifact(v) for k,v in graph['modules'].items()}
         budgets={graph['budget_name']:GraphBudget(**graph['budget'])}
     replay = plan(d['source'], parent=parent, bindings={k:unpack(v, limits) for k,v in d['bindings'].items()}, limits=limits,
-                  artifacts=artifacts,budgets=budgets)
+                  artifacts=artifacts,budgets=budgets,captures=d.get('captures'))
     if replay.sha256 != edit_plan.sha256:
         raise ValueError('plan replay differs; source/receipt/candidate tampering')
     # Equal plan text implies this is exactly the recorded candidate document.
     return replay._candidate.within(limits.max_elements)
 
 
-def plan_and_apply(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None, budgets=None):
+def plan_and_apply(source, *, parent=None, bindings=None, limits=Limits(), artifacts=None, budgets=None, captures=None):
     """Opt-in plan() plus its candidate, without apply()'s same-process replay.
 
     apply() re-runs plan() from a plan's recorded source and requires the same
@@ -532,7 +616,7 @@ def plan_and_apply(source, *, parent=None, bindings=None, limits=Limits(), artif
     Returns (edit_plan, candidate). The candidate is byte-identical to
     apply(edit_plan, parent=..., expected_parent_id=...).
     """
-    staged = plan(source, parent=parent, bindings=bindings, limits=limits, artifacts=artifacts, budgets=budgets)
+    staged = plan(source, parent=parent, bindings=bindings, limits=limits, artifacts=artifacts, budgets=budgets, captures=captures)
     return staged, staged._candidate.within(limits.max_elements)
 
 
@@ -551,10 +635,30 @@ def _write_json(path, value):
         json.dump(value, stream, indent=2, allow_nan=False); stream.write('\n')
 
 
+def _read_data(path):
+    if path.stat().st_size > 32_000_000:
+        raise ValueError('input data byte limit exceeded')
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
 def main():
+    from . import __version__
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', action='version', version=f'Twig {__version__}')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('plan'); p.add_argument('source', type=Path); p.add_argument('--parent', type=Path); p.add_argument('--output', type=Path, required=True); p.add_argument('--module', action='append', default=[]); p.add_argument('--budget', action='append', default=[])
+    p.add_argument('--captures', type=Path, help='Twig 0.4 named parent activation snapshots (JSON)')
+    p.add_argument('--projection', action='store_true', help='opt in to the larger 0.4 projection budget')
+    p = sub.add_parser('compose', help='add two linear edits on the same parent')
+    p.add_argument('left', type=Path)
+    p.add_argument('right', type=Path)
+    p.add_argument('--parent', type=Path)
+    p.add_argument('--output', type=Path, required=True)
+    p = sub.add_parser('assess', help='evaluate empirical contracts using supplied outcomes')
+    p.add_argument('plan', type=Path)
+    p.add_argument('evidence', type=Path)
+    p.add_argument('--parent', type=Path)
+    p.add_argument('--output', type=Path, required=True)
     p = sub.add_parser('apply'); p.add_argument('plan', type=Path); p.add_argument('--parent', type=Path); p.add_argument('--output', type=Path, required=True)
     p = sub.add_parser('inspect'); p.add_argument('artifact', type=Path); p.add_argument('--tensor'); p.add_argument('--offset', type=int, default=0); p.add_argument('--limit', type=int, default=32)
     p = sub.add_parser('diff'); p.add_argument('parent', type=Path); p.add_argument('candidate', type=Path)
@@ -575,12 +679,35 @@ def main():
                     if not separator or not name or name in destination:raise ValueError('unique name=path binding required')
                     destination[name]=loader(path)
             planned = plan(args.source.read_text(encoding='utf-8'), parent=TensorArtifact.load(args.parent) if args.parent else None,
-                           artifacts=modules,budgets=budgets)
+                           artifacts=modules,budgets=budgets,
+                           limits=Limits(max_elements=16_777_216, max_operations=2_000_000_000) if args.projection else Limits(),
+                           captures=_read_data(args.captures) if args.captures else None)
             planned.save(args.output); d = planned.to_dict()
-            print(canonical(dict(plan_id=planned.sha256, parent_id=d['parent_id'], candidate_id=d['candidate_id'], status=d['status'], diff=d['diff'], admission=d['admission'])))
+            summary = dict(plan_id=planned.sha256, parent_id=d['parent_id'], candidate_id=d['candidate_id'],
+                           status=d['status'], diff=d['diff'], admission=d['admission'])
+            if 'geometry' in d:
+                summary.update(solves=d['geometry']['solves'], parent_input_effects=d['geometry']['parent_input_effects'],
+                               contract_status=d['contract_status'])
+            print(canonical(summary))
+        elif args.command == 'compose':
+            from .wsp_composition import compose
+            left = EditPlan.load(args.left)
+            base = TensorArtifact.load(args.parent) if args.parent else resolve_parent(left.to_dict())
+            combined = compose(left, EditPlan.load(args.right), parent=base)
+            combined.save(args.output)
+            d = combined.to_dict()
+            print(canonical(dict(plan_id=combined.sha256, candidate_id=d['candidate_id'], overlap=d['overlap'],
+                                 deviations=d['max_abs_deviation_from_components_on_parent_inputs'])))
+        elif args.command == 'assess':
+            from .wsp_contracts import assess
+            result = assess(EditPlan.load(args.plan), _read_data(args.evidence),
+                            parent=TensorArtifact.load(args.parent) if args.parent else None)
+            _write_json(args.output, result)
+            print(canonical(result))
+            return 0 if result['status'] == 'PASS' else 2
         elif args.command == 'apply':
             planned = EditPlan.load(args.plan)
-            parent = TensorArtifact.load(args.parent) if args.parent else TensorArtifact(planned.to_dict()['parent'])
+            parent = TensorArtifact.load(args.parent) if args.parent else resolve_parent(planned.to_dict())
             candidate = apply(planned, parent=parent, expected_parent_id=parent.sha256)
             candidate.save(args.output); print(canonical(dict(candidate_id=candidate.sha256, status='STAGED', admission='not_performed')))
         elif args.command == 'inspect':
@@ -621,7 +748,10 @@ def main():
             from .wsp_evidence import Description, check
             result = check(TensorArtifact.load(args.artifact), Description.load(args.description))
             _write_json(args.output, result); print(canonical(dict(status=result['status'], scope=result['scope'])))
-    except (ValueError, OSError, TypeError) as exc:
+    except EditError as exc:
+        print(canonical(exc.diagnostic))
+        return 1
+    except (ValueError, OSError, TypeError, ArithmeticError, KeyError) as exc:
         print(canonical(dict(status='INVALID', reason=str(exc), parent_unchanged=True)))
         return 1
     return 0

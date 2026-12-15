@@ -1,0 +1,22 @@
+wspl 0.4;
+target base = dense(widths=[3,2], activations=[linear], layout=in_out);
+site head = linear(W1, layout=in_out);
+
+// These input states are supplied by the host at construction time.
+let on = observe(head.input, "on");
+let off = observe(head.input, "off");
+let detector = solve_readout(on, off);
+
+edit base as revised mode=fixed {
+    write head {
+        read = detector;
+        emit = [-1, 1];
+        strength = 1/2;
+    }
+}
+
+contract revised against base {
+    improve accuracy(target) >= 0.5;
+    preserve accuracy(protected) within 0;
+    require paired_accuracy(swaps) >= 1;
+}

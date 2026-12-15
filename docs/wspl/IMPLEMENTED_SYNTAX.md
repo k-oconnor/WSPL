@@ -1,5 +1,10 @@
 # Implemented WSPL syntax
 
+The [Twig 0.4 extension](TWIG_0_4.md) documents the `wspl 0.4;` header,
+[precision and functions](TWIG_0_4.md#precision-and-functions), linear sites,
+top-level representation bindings, rank-one writes and empirical
+contracts. The 0.2 and 0.3 reference below still applies to their original headers.
+
 This reference describes the parsers and interpreters shipped with this repository.
 It separates syntactic acceptance from semantic validation and verification.
 An accepted source file can still fail shape, type, placement, resource-budget or
@@ -163,8 +168,11 @@ ship in current source; archived experiment checkouts keep their original parser
 
 `for i in range(stop)`, `range(start,stop)` and `range(start,stop,step)` expand
 construction statements within braces. Bounds must evaluate to integers and fit
-the host limits. Nested loops are allowed; shadowing bindings is rejected. They
-finish before neural inference begins.
+the host limits. Nested loops finish before neural inference begins. Loop
+variables and block-local `let` names must be fresh. The editor reserves
+`x`, `y`, `parent`, and names formed by `h` followed by digits (such as
+`h1`). Tensor names, builtins and names already bound in scope are also
+unavailable. For grid coordinates, use names such as `row` and `col`.
 
 The default `numeric=exact_to_storage` rounds exact arithmetic to FP32 at each
 write. `numeric=native_numpy_v1` is a narrower compatibility profile: literal

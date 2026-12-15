@@ -1,0 +1,117 @@
+{
+  "date": "2026-12-13",
+  "scope": "Synthetic numerical and restoration checks only. No task evaluation, training or checkpoint writes.",
+  "checkpoint": {
+    "repo_id": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+    "revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+    "sha256": "c1b9b30e907950516ba3c646bdf570d8084c25a6410a0cdca80cf04b11bc13a8"
+  },
+  "editor_id": "717dd962749dfa23249d7e248fda7fb27f5e0da40b0ecbebb84760ba0430a888",
+  "scripts": {
+    "examples/twig04/qwen_model_check.py": "ecfd90434c0cee9221c69872ab495cfd17846b9061406b0f56e4bc18998caa6c",
+    "examples/twig04/qwen_projection.py": "b8e42379ad6a935e746d7951813905f5d9c535a791d23ba22c6671521e872e07"
+  },
+  "model_runtime": "PyTorch 2.12.1+cu126, Transformers 5.14.1, RTX 3090, eager attention",
+  "projection_runtime": "PyTorch 2.12.1+cpu, NumPy 1.26.4",
+  "compute": "f32",
+  "readout": "f64",
+  "storage": "bf16",
+  "strength": 0.015625,
+  "full_model": {
+    "site": "lm.model.layers.0.mlp.down_proj",
+    "parameters": 1543714304,
+    "plan_id": "4f2b20792c835fe021de40252ca8c5bc9952911dcee5b8078c37a7ad4a5a8a9d",
+    "candidate_id": "060fcd31d860edde8e64573eb05e60a4ce8ae2a119e14b1b229db0c6bbb065fa",
+    "local_effects": {
+      "protect": {
+        "max_abs": 1.1916954463231377e-05,
+        "max_row_norm": 5.6881360457481923e-05
+      },
+      "target": {
+        "max_abs": 0.001316134816079284,
+        "max_row_norm": 0.0064166451348263214
+      }
+    },
+    "changed_weights": 12215,
+    "pre_storage_changed": 13068187,
+    "pre_storage_relative_error": 0.0014113853879643464,
+    "lost_updates": 13750345,
+    "relative_error": 0.9134602111352182,
+    "delta_cosine": 0.42779137865634265,
+    "solve": {
+      "expression": "solve_readout ( t , p )",
+      "free_energy_fraction": 0.999714048437108,
+      "free_target_rank": 2,
+      "precision": "f64",
+      "protected_leakage": 4.87890977618477e-18,
+      "protected_rank": 2,
+      "protected_rows": 2,
+      "readout_norm": 0.08270882007317427,
+      "rounded_protected_leakage": 4.87890977618477e-18,
+      "rounded_target_error": 1.5543122344752192e-15,
+      "site": "h",
+      "target_error": 1.5543122344752192e-15,
+      "target_rows": 2,
+      "tolerance": 1e-08,
+      "width": 8960,
+      "worst_protected_row": 1,
+      "worst_target_row": 0
+    },
+    "max_logit_changes": [
+      0.15625,
+      0.1875,
+      0.15625,
+      0.1875
+    ],
+    "restored_exact": true,
+    "no_op_exact": true,
+    "benchmark_queries": 0,
+    "synthetic_sequences": 4
+  },
+  "isolated_mlp": {
+    "site": "model.layers.0.mlp.down_proj",
+    "shape": [
+      1536,
+      8960
+    ],
+    "parameters": 13762560,
+    "plan_id": "648401feb88e7c44e5c31aaff34305efb1109c532dd128662d9a8b00069e7fc2",
+    "parent_id": "d10bb58dc39cf095f9e651542bfbd6d7797b9669aa9ac1d096738e08c7fd349d",
+    "candidate_id": "b3f2a3073cf632fdfce6b0648c640803736ade3457b23713fd4e6f58e2ac8c57",
+    "changed": 2835,
+    "lost_updates": 237,
+    "delta_norms": [
+      0.015687953680753708,
+      0.015729105100035667,
+      0.0,
+      0.0
+    ],
+    "reference_matches": true,
+    "original_unchanged": true,
+    "synthetic_rows": 4,
+    "benchmark_queries": 0
+  },
+  "isolated_value": {
+    "site": "model.layers.0.self_attn.v_proj",
+    "shape": [
+      256,
+      1536
+    ],
+    "parameters": 393216,
+    "plan_id": "06224254c848a14999b65b97e4655cbd3a814b6edffaf849b555e002b044a45e",
+    "parent_id": "fc13a63fe05e38864ba859e3e7448d007aa3a6dd3afb79b4b053d594c676b6dd",
+    "candidate_id": "165078862b4aa3e315ac0c2f66f13a83093e7882cb79cb49f9f220ca9f7d6420",
+    "changed": 507,
+    "lost_updates": 3,
+    "delta_norms": [
+      0.015878425911068916,
+      0.01607627049088478,
+      0.0,
+      0.0
+    ],
+    "reference_matches": true,
+    "original_unchanged": true,
+    "synthetic_rows": 4,
+    "benchmark_queries": 0
+  }
+}

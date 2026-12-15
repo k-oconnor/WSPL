@@ -3,6 +3,7 @@
 This is deliberately separate from the historical rational ReLU artifact format.
 NumPy is an optional dependency required by this editor, not by the scalar core.
 """
+import base64
 import copy
 from dataclasses import dataclass
 from fractions import Fraction
@@ -16,6 +17,8 @@ import numpy as np
 
 
 FORMAT = 'wsp.tensor_artifact.v1'
+PACKED = 'wsp.packed_tensor.v1'
+PROJECTION_LIMIT = 16_777_216
 NAME = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
 _HEX = re.compile('[0-9a-f]*')
 _NONFINITE = np.uint32(0x7f800000)
@@ -99,13 +102,15 @@ class TensorArtifact:
     def __init__(self, document, *, max_elements=1_000_000, _words=None):
         if not isinstance(document, dict) or set(document) != {'format', 'graph', 'tensors'}:
             raise ValueError('invalid tensor artifact fields')
-        if document['format'] != FORMAT or not isinstance(document['tensors'], dict):
+        packed = document['format'] == PACKED
+        if document['format'] not in (FORMAT, PACKED) or not isinstance(document['tensors'], dict):
             raise ValueError('unsupported tensor artifact')
+        storage = None
         total = 0; decoded = {}
         for name, record in document['tensors'].items():
             if not NAME.fullmatch(name) or name in {'parent', 'x', 'y'} or re.fullmatch(r'h\d+', name):
                 raise ValueError('invalid or reserved tensor name')
-            if not isinstance(record, dict) or set(record) != {'shape', 'dtype', 'bits'}:
+            if not isinstance(record, dict) or set(record) != {'shape', 'dtype', 'data' if packed else 'bits'}:
                 raise ValueError('tensor requires shape, dtype and exact bits')
             shape = record['shape']
             if not isinstance(shape, list) or not 1 <= len(shape) <= 8 or any(type(n) is not int or n < 1 for n in shape):
@@ -114,6 +119,25 @@ class TensorArtifact:
             total += count
             if total > max_elements:
                 raise ValueError('tensor element limit exceeded')
+            if packed:
+                from .wsp_precision import STORAGE, decode
+                storage = storage or record['dtype']
+                if storage not in STORAGE or record['dtype'] != storage:
+                    raise ValueError('expected uniform floating storage')
+                size = count * (4 if storage == 'f32' else 2)
+                data = record['data']
+                if not isinstance(data, str) or len(data) != 4*((size+2)//3):
+                    raise ValueError('packed tensor size mismatch')
+                raw = base64.b64decode(data, validate=True)
+                if len(raw) != size or base64.b64encode(raw).decode() != data:
+                    raise ValueError('noncanonical packed bytes')
+                a = decode(raw, storage)
+                if not np.isfinite(a).all():
+                    raise ValueError('nonfinite packed tensor')
+                words = a.view(np.uint32).reshape(shape)
+                words.flags.writeable = False
+                decoded[name] = words
+                continue
             if record['dtype'] != 'f32' or not isinstance(record['bits'], list) or len(record['bits']) != count:
                 raise ValueError('tensor dtype or element count differs')
             if _words is not None:
@@ -135,6 +159,8 @@ class TensorArtifact:
         graph = document['graph']
         if not isinstance(graph, dict):
             raise ValueError('graph description required')
+        if packed and (not decoded or graph.get('kind') == 'dag' or total > PROJECTION_LIMIT):
+            raise ValueError('packed storage needs bounded dense or opaque tensors')
         if graph.get('kind') == 'dense':
             if set(graph) != {'kind', 'widths', 'activations', 'layout'}:
                 raise ValueError('dense graph fields differ')
@@ -160,6 +186,8 @@ class TensorArtifact:
         else:
             raise ValueError('unsupported graph; tied storage/state require a new adapter')
         object.__setattr__(self, '_text', canonical(document))
+        object.__setattr__(self, 'packed', packed)
+        object.__setattr__(self, 'storage', storage or 'f32')
         # Read-only caches beside the canonical text; identity remains _text alone.
         object.__setattr__(self, '_words', {k: decoded[k] for k in sorted(decoded)})
         object.__setattr__(self, '_graph', json.loads(canonical(graph)))  # As to_dict() would return it.
@@ -168,14 +196,25 @@ class TensorArtifact:
 
     @classmethod
     def dense(cls, widths, activations, *, layout='in_out', storage='f32', init='zeros', max_elements=1_000_000):
-        if storage != 'f32' or init != 'zeros':
-            raise ValueError('first editor profile supports f32 and explicit zero initialization')
+        from .wsp_precision import STORAGE
+        if storage not in STORAGE or init != 'zeros':
+            raise ValueError('unsupported storage or initialization')
         if (not isinstance(widths, (list, tuple)) or not 2 <= len(widths) <= 65
                 or any(type(n) is not int or n < 1 for n in widths)
                 or layout not in ('in_out', 'out_in')):
             raise ValueError('invalid dense dimensions/layout')
-        if sum(a*b+b for a, b in zip(widths, widths[1:])) > max_elements:
+        elements = sum(a*b+b for a, b in zip(widths, widths[1:]))
+        if elements > max_elements:
             raise ValueError('tensor element limit exceeded before allocation')
+        if storage != 'f32':
+            if elements > PROJECTION_LIMIT:
+                raise ValueError('packed tensor element limit exceeded')
+            arrays = {}
+            for i, (a, b) in enumerate(zip(widths, widths[1:]), 1):
+                arrays[f'W{i}'] = np.zeros((a,b) if layout == 'in_out' else (b,a), np.float32)
+                arrays[f'b{i}'] = np.zeros(b, np.float32)
+            return cls.packed_arrays(arrays, storage=storage, max_elements=max_elements,
+                                     graph=dict(kind='dense', widths=list(widths), activations=list(activations), layout=layout))
         tensors = {}; words = {}
         for i, (a, b) in enumerate(zip(widths, widths[1:]), 1):
             shape = [a, b] if layout == 'in_out' else [b, a]
@@ -183,6 +222,25 @@ class TensorArtifact:
             tensors[f'b{i}'] = dict(shape=[b], dtype='f32', bits=['00000000']*b)
             words[f'W{i}'] = np.zeros(a*b, np.uint32); words[f'b{i}'] = np.zeros(b, np.uint32)
         return cls(dict(format=FORMAT, graph=dict(kind='dense', widths=list(widths), activations=list(activations), layout=layout), tensors=tensors), max_elements=max_elements, _words=words)
+
+    @classmethod
+    def packed_arrays(cls, arrays, *, graph, storage, max_elements=PROJECTION_LIMIT):
+        from .wsp_precision import encode
+        if sum(a.size for a in arrays.values()) > min(max_elements, PROJECTION_LIMIT):
+            raise ValueError('packed tensor element limit exceeded')
+        tensors = {}
+        for name, a in arrays.items():
+            if a.dtype != np.float32 or any(np.shares_memory(a, arrays[k]) for k in tensors):
+                raise ValueError('independent FP32 carrier arrays required')
+            data = base64.b64encode(encode(np.ascontiguousarray(a), storage)).decode('ascii')
+            tensors[name] = dict(shape=list(a.shape), dtype=storage, data=data)
+        return cls(dict(format=PACKED, graph=graph, tensors=tensors), max_elements=max_elements)
+
+    def plan_reference(self):
+        if self.packed and self.element_count > 1_000_000:
+            return dict(format='wsp.external_tensor.v1', sha256=self.sha256, storage=self.storage,
+                        shapes={k: list(w.shape) for k, w in self._words.items()})
+        return self.document()
 
     @classmethod
     def from_arrays(cls, arrays, *, graph=None, max_elements=1_000_000):
@@ -238,6 +296,12 @@ class TensorArtifact:
         return result  # Copies, never live views of artifact storage.
 
     def with_bits(self, arrays, *, max_elements=1_000_000):
+        if self.packed:
+            if (set(arrays) != set(self._words) or any(a.dtype != np.uint32 or a.shape != self._words[k].shape
+                                                       for k, a in arrays.items())):
+                raise ValueError('cannot change packed tensor bank shape/dtype')
+            return TensorArtifact.packed_arrays({k: a.view(np.float32) for k,a in arrays.items()},
+                                                graph=self.graph, storage=self.storage, max_elements=max_elements)
         d = self.to_dict() if self._document is None else copy.copy(self.document())
         d['tensors'] = dict(d['tensors'])
         if set(arrays) != set(d['tensors']):
@@ -257,13 +321,18 @@ class TensorArtifact:
     @classmethod
     def load(cls, path):
         with open(path, encoding='utf-8') as stream:
-            data = stream.read(32_000_001)
+            data = stream.read(96_000_001)
+        if len(data) > 96_000_000:
+            raise ValueError('artifact file too large')
+        document = json.loads(data)
+        if isinstance(document, dict) and document.get('format') == PACKED:
+            return cls(document, max_elements=PROJECTION_LIMIT)
         if len(data) > 32_000_000:
             raise ValueError('artifact file too large')
-        return cls(json.loads(data))
+        return cls(document)
 
     def trace(self, inputs, *, semantics='real_graph'):
-        graph = self.to_dict()['graph']
+        graph = self.graph
         if graph['kind'] == 'dag':
             from .wsp_graph import trace_graph
             return trace_graph(self, inputs, semantics)
@@ -299,20 +368,25 @@ class TensorArtifact:
 def inspect(artifact, *, tensor=None, offset=0, limit=32):
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 0 <= limit <= 4096:
         raise ValueError('invalid page')
-    d = artifact.to_dict()
-    result = dict(artifact_id=artifact.sha256, graph=d['graph'], tensors={k: dict(shape=v['shape'], dtype=v['dtype'], elements=len(v['bits'])) for k, v in d['tensors'].items()}, aliases=[], immutable=True,
+    d = dict(graph=artifact.graph)
+    result = dict(artifact_id=artifact.sha256, graph=d['graph'], tensors={k: dict(shape=list(v.shape), dtype=artifact.storage, elements=v.size) for k, v in artifact._words.items()}, aliases=[], immutable=True,
                   capabilities=dict(tensor_edit=True, fixed_placement=d['graph']['kind']=='dense', numpy_execution=d['graph']['kind']=='dense', real_graph=d['graph']['kind']=='dense' and 'tanh' not in d['graph'].get('activations', []), graph_surgery=False))
     if d['graph']['kind'] == 'dag':
         from .wsp_graph import validate_graph, edges
+        d = artifact.to_dict()
         meta = validate_graph(d['graph'], d['tensors'])
         result.update(graph_analysis=meta, edges=edges(d['graph']),
                       aliases=[dict(tensor=k, references=v) for k,v in meta['shared_parameters'].items()])
         result['capabilities'].update(numpy_execution=True, real_graph=meta['formal_supported'], graph_surgery=True)
     if tensor is not None:
-        if tensor not in d['tensors']:
+        if tensor not in artifact._words:
             raise ValueError('unknown tensor')
-        words = d['tensors'][tensor]['bits']
-        result['page'] = dict(tensor=tensor, offset=offset, total=len(words), values=[dict(flat_index=i, bits=words[i], exact=str(fraction(int(words[i], 16)))) for i in range(offset, min(offset+limit, len(words)))])
+        from .wsp_precision import encode
+        words = artifact._words[tensor].reshape(-1)
+        def entry(i):
+            raw = encode(words[i:i+1].view(np.float32), artifact.storage)
+            return dict(flat_index=i, bits=raw[::-1].hex(), exact=str(fraction(words[i])))
+        result['page'] = dict(tensor=tensor, offset=offset, total=len(words), values=[entry(i) for i in range(offset, min(offset+limit, len(words)))])
     return result
 
 
@@ -327,13 +401,15 @@ def diff(parent, candidate, *, offset=0, limit=64):
     changed = []; count = 0; tensors = {}
     for name in sorted(wa):
         old_words, new_words = wa[name].reshape(-1), wb[name].reshape(-1)
-        indices = np.flatnonzero(old_words != new_words)
-        local = len(indices)
+        mask = old_words != new_words
+        local = int(np.count_nonzero(mask))
         # Page selection over the global change order (tensor name, flat index).
         lo, hi = max(offset-count, 0), max(min(offset+limit-count, local), 0)
-        for i in indices[lo:hi].tolist():
+        from .wsp_precision import encode
+        for i in np.flatnonzero(mask)[lo:hi].tolist() if hi > lo else ():
             changed.append(dict(tensor=name, flat_index=i, index=list(map(int, np.unravel_index(i, wa[name].shape))),
-                                before_bits=f'{int(old_words[i]):08x}', after_bits=f'{int(new_words[i]):08x}'))
+                                before_bits=encode(old_words[i:i+1].view(np.float32), parent.storage)[::-1].hex(),
+                                after_bits=encode(new_words[i:i+1].view(np.float32), candidate.storage)[::-1].hex()))
         count += local
         if local:
             tensors[name] = local

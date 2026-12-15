@@ -78,8 +78,10 @@ class GridNeighborTests(unittest.TestCase):
         body = 'for r,c,rr,cc in grid_neighbors(1,1,[[0,0]]) {}'
         with self.assertRaisesRegex(ValueError, 'requires wspl 0.3'):
             plan(program(body, version='0.2'))
+        self.assertEqual(plan(program(body, version='0.4')).to_dict()['candidate_id'],
+                         plan(program(body)).to_dict()['candidate_id'])
         with self.assertRaisesRegex(ValueError, 'version'):
-            plan(program(body, version='0.4'))
+            plan(program(body, version='0.5'))
         with self.assertRaisesRegex(ValueError, 'requires exact_to_storage'):
             plan(program(body, profile='native_numpy_v1'))
         old = 'for grid_neighbors in range(2) { b1[grid_neighbors]=1; }'

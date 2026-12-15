@@ -11,6 +11,7 @@ import numpy as np
 
 from .wsp_artifact import Bits, fraction, digest
 from .wsp_syntax import expression
+from .wsp_precision import round_fraction
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class Limits:
     max_integer_bits: int = 4096
 
     def __post_init__(self):
-        if any(type(v) is not int or not 1 <= v <= 100_000_000 for v in asdict(self).values()):
+        if any(type(v) is not int or not 1 <= v <= (2_000_000_000 if k == 'max_operations' else 100_000_000)
+               for k, v in asdict(self).items()):
             raise ValueError('positive bounded resource limits required')
 
 
@@ -112,6 +114,34 @@ class Arithmetic:
         self.limits = limits
         self.operations = 0
         self.local_names = set()
+        self.functions = {}
+        self.compute = self.default_compute = None
+        self.arguments = {}
+        self.calls = []
+
+    def call(self, name, args, evaluate):
+        spec = self.functions[name]
+        if name in self.calls or len(self.calls) >= 16:
+            raise ValueError('recursive function or call depth exceeded')
+        if len(args) != len(spec['params']):
+            raise ValueError('function arity differs: ' + name)
+        self.charge()
+        saved = self.compute, self.arguments
+        self.compute = spec['precision'] or self.default_compute
+        self.arguments = dict(zip(spec['params'], args))
+        self.calls.append(name)
+        try:
+            return evaluate(expression(spec['body']).body, spec['body'])
+        finally:
+            self.calls.pop()
+            self.compute, self.arguments = saved
+
+    def rounded(self, value):
+        if self.compute is None:
+            return value
+        self.charge(value.size)
+        return self.bounded(np.array([round_fraction(_exact(v), self.compute) for v in value.flat],
+                                     dtype=object).reshape(value.shape))
 
     def charge(self, work=1):
         self.operations += work
@@ -159,6 +189,14 @@ class Arithmetic:
         return self.bounded(np.array(value, dtype=object))
 
     def selection(self, node, shape, text):
+        saved = self.compute
+        self.compute = None
+        try:
+            return self._selection(node, shape, text)
+        finally:
+            self.compute = saved
+
+    def _selection(self, node, shape, text):
         entries = node.elts if isinstance(node, ast.Tuple) else [node]
         if len(entries) != len(shape):
             raise ValueError('explicit tensor rank required')
@@ -187,6 +225,25 @@ class Arithmetic:
 
     def eval(self, node, text):
         self.charge()
+        if isinstance(node, ast.Name) and node.id in self.arguments:
+            arg = self.arguments[node.id]
+            if not isinstance(arg, np.ndarray):
+                raise ValueError('numerical argument required')
+            self.charge(arg.size)
+            return self.rounded(arg.copy())
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self.functions:
+            if node.keywords:
+                raise ValueError('expected positional arguments')
+            args = [self.eval(n, text) for n in node.args]
+            return self.call(node.func.id, args, lambda body, source: self.rounded(self.eval(body, source)))
+        value = self._eval(node, text)
+        if self.compute and ((isinstance(node, ast.BinOp) and not isinstance(node.op, ast.Mod))
+                             or isinstance(node, ast.UnaryOp)
+                             or (isinstance(node, ast.Constant) and type(node.value) is float)):
+            return self.rounded(value)
+        return value
+
+    def _eval(self, node, text):
         if isinstance(node, ast.Constant):
             return self.literal(node, text)
         if isinstance(node, ast.Name):

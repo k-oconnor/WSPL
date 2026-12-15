@@ -67,7 +67,7 @@ class Intervention:
     value: object = None
 
     def __post_init__(self):
-        if not isinstance(self.module,str) or self.kind not in ('zero','scale','replace') or type(self.call_index) is not int or self.call_index<0:
+        if not isinstance(self.module,str) or self.kind not in ('zero','scale','replace','add') or type(self.call_index) is not int or self.call_index<0:
             raise ValueError('invalid intervention target/operator')
         if self.features is not None and (not isinstance(self.features,tuple) or not self.features or any(type(i) is not int or i<0 for i in self.features) or len(set(self.features))!=len(self.features)):
             raise ValueError('features must be unique nonnegative last-axis indices')
@@ -143,6 +143,12 @@ def audit_intervention(model,inputs,intervention,*,runtime_id,declared_stateless
                 if label=='intervention':
                     if intervention.kind=='zero':copy[selector]=0
                     elif intervention.kind=='scale':copy[selector]=copy[selector]*target_value
+                    elif intervention.kind=='add':
+                        if (not isinstance(target_value,torch.Tensor) or not target_value.is_floating_point()
+                                or target_value.ndim != 1 or copy[selector].ndim == 0
+                                or target_value.numel() != copy[selector].shape[-1]):
+                            raise ValueError('add requires a floating vector matching the last axis')
+                        copy[selector] += target_value.to(device=out.device,dtype=out.dtype)
                     else:
                         if isinstance(target_value,torch.Tensor):
                             if target_value.shape!=copy[selector].shape:raise ValueError('replacement shape must match selected site exactly')

@@ -1,5 +1,42 @@
 # WSPL: Weight Space Programming Language
 
+## Twig 0.4 · Editing a learned projection
+
+Twig 0.4 adds named linear sites, captured activations, constrained readouts,
+rank-one writes, composition and empirical contracts. Set numerical precision
+once for a program and override it in individual functions. The compiler records
+which inputs a write should respond to and measures the final stored change on
+the supplied rows. The resulting model needs only its ordinary weights.
+
+Try the [three-input example](examples/twig04/selective.wspl) with Python 3.11
+or 3.12 from the repository root. Choose a fresh output directory.
+
+```sh
+python -m pip install -e ".[editor]"
+twig --version
+python examples/twig04/demo.py work/twig04
+```
+
+The example changes a target prediction, preserves a second prediction and
+checks both as a pair. It saves the plan, activations, edited weights and
+outcomes. [0.4 guide and PyTorch bridge](docs/wspl/TWIG_0_4.md) ·
+[0.3 authoring manual](#wspl-03-authoring-manual)
+
+For example, solve in FP64, construct updates in FP32 and store BF16 weights.
+
+```wspl
+wspl 0.4;
+precision compute=f32 storage=bf16;
+fn detector(on, off) precision=f64 { return solve_readout(on, off); }
+```
+
+The [precision guide](docs/wspl/TWIG_0_4.md#precision-and-functions) covers
+FP16, BF16 and FP32 projection banks up to 16,777,216 weights and the local
+Qwen checks. These synthetic checks establish editor behavior only. Existing
+experiments retain their original versions.
+
+[Release notes and migration](docs/wspl/TWIG_0_4_RELEASE.md) | [Download v0.4.0](https://github.com/k-oconnor/WSPL/releases/tag/v0.4.0)
+
 ## Citation
 
 If you use this code, please cite our paper (see also [CITATION.cff](CITATION.cff)):
@@ -173,6 +210,7 @@ authoring screens are summarized under [Experiments](#experiments).
 
 | Component | Status |
 | --- | --- |
+| Twig 0.4 projection edits | [Captured rows, per-function precision, selective writes and empirical checks](docs/wspl/TWIG_0_4.md) |
 | WSPL 0.3 spatial edits | [Bounded grid-neighbor iteration](docs/wspl/IMPLEMENTED_SYNTAX.md#grid-neighbors-in-wspl-03) with reusable offset tables |
 | WSPL 0.2 fixed-architecture editor | First pass: direct FP32 tensor construction, placed affine/ReLU circuits, plan/apply/inspect/diff/describe/check/probe CLI and APIs |
 | WSPL 0.2 graph surgery | Stateless vector DAG replacement, transplantation, rewiring, residuals and explicit shared-weight separation; replayed plans and full edited-graph checks |
@@ -193,8 +231,8 @@ authoring screens are summarized under [Experiments](#experiments).
 | Diverse robot tasks | 16 inspected specifications over 7 audited scene assets; contact/obstacle integration pending |
 
 The proposal's first module form parses from text into the scalar JSON IR and
-contract suites ([text front end](docs/wspl/PARSER.md)). The separate WSPL 0.2/0.3
-editor implements the tensor/circuit and graph subsets linked above. The scalar
+contract suites ([text front end](docs/wspl/PARSER.md)). The separate WSPL 0.2 through 0.4
+editor implements the tensor, circuit, graph and projection features linked above. The scalar
 JSON IR compiles neural weights and supports scoped
 real-graph contract checks. There is
 no numerical execution proof. The available compiler command is documented below;
@@ -420,6 +458,7 @@ separate action language.
 | Source form | Purpose | Implementation |
 |---|---|---|
 | `module Name { ... }` | Define a typed scalar function and compile it into a ReLU network; used by the controller-block author | [Core PWA parser](src/skillforge/wspl_parse.py) |
+| `wspl 0.4;` with optional precision followed by `target` | Assign a precision to the program or a function, edit linear projections, then check supplied outcomes. | [0.4 reference](docs/wspl/TWIG_0_4.md) |
 | `wspl 0.2;` or `wspl 0.3;` followed by `target` | Edit tensors, place circuits and perform bounded graph surgery. Version 0.3 adds grid-neighbor iteration. | [Editor parser](src/skillforge/wsp_syntax.py), [execution rules](src/skillforge/wsp_editor.py) |
 | `transfer object to point` | Sequence calls to already constructed neural operators | [Action interpreter](src/skillforge/control_dsl.py) |
 
