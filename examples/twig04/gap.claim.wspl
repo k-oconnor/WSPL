@@ -1,0 +1,6 @@
+describe gap {
+    claim positive_difference semantics=real_graph {
+        assume x[0] in [-10,10] and x[1] in [-10,10];
+        ensure y[0] == relu(x[0] - x[1]);
+    }
+}
