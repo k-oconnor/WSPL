@@ -128,4 +128,18 @@ The target scores go from `[0, 0]` to `[-0.5, 0.5]`. The protected scores stay a
 
 For CLI options, run `twig --help` or `twig plan --help`. For existing 0.2 and 0.3 programs, see the [migration notes](docs/wspl/TWIG_0_4_RELEASE.md#moving-from-03).
 
-[Release](https://github.com/k-oconnor/WSPL/releases/tag/v0.4.0) · [Citation](CITATION.cff) · [PolyForm Noncommercial 1.0.0](LICENSE.md) · [Required notice](NOTICE) · [Third-party sources](provenance/README.md)
+[Release](https://github.com/k-oconnor/WSPL/releases/tag/v0.4.0) · [PolyForm Noncommercial 1.0.0](LICENSE.md) · [Required notice](NOTICE) · [Third-party sources](provenance/README.md)
+
+## Citation
+
+If you use Twig in your research, please cite our paper. The same reference is available in [CITATION.cff](CITATION.cff).
+
+```bibtex
+@unpublished{oconnor2026twig,
+  title  = {{twig}: A Weight Space Programming Language},
+  author = {O'Connor, Kevin and Askari, Mohammad and Song, Daniel and Cheng, Guang},
+  year   = {2026},
+  note   = {Manuscript in preparation},
+  url    = {https://github.com/k-oconnor/WSPL}
+}
+```

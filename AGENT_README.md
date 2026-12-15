@@ -102,3 +102,17 @@ When the task allows a report, include the source and artifact paths, parent and
 - `twig check` can prove or refute [supported real-graph claims](docs/wspl/IMPLEMENTED_SYNTAX.md#descriptions-and-claims). A proof under real arithmetic leaves floating-point execution and task performance untested.
 
 [Syntax reference](docs/wspl/IMPLEMENTED_SYNTAX.md) · [0.4 operations](docs/wspl/TWIG_0_4.md#what-the-compiler-accepts) · [Worked examples](docs/wspl/EDITING_GUIDE.md) · [Migration](docs/wspl/TWIG_0_4_RELEASE.md#moving-from-03)
+
+## Citation
+
+If you use Twig in your research, please cite our paper. The same reference is available in [CITATION.cff](CITATION.cff).
+
+```bibtex
+@unpublished{oconnor2026twig,
+  title  = {{twig}: A Weight Space Programming Language},
+  author = {O'Connor, Kevin and Askari, Mohammad and Song, Daniel and Cheng, Guang},
+  year   = {2026},
+  note   = {Manuscript in preparation},
+  url    = {https://github.com/k-oconnor/WSPL}
+}
+```
